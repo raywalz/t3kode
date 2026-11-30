@@ -573,8 +573,17 @@ class Bridge:
 
     def projects(self) -> dict:
         shell = self.shell or {"projects": []}
-        return {"projects": [{"id": render.short_id(p["id"]), "title": p.get("title")}
-                             for p in shell["projects"] if not p.get("archivedAt")],
+        live = [p for p in shell["projects"] if not p.get("archivedAt")]
+        # "No project" first: it's the quickest place to start a thread that isn't about a repo.
+        # T3 counts a project as "No project" when its folder is the server's scratch folder.
+        try:
+            scratch = (self._server_config().get("scratchWorkspaceRoot") or "").rstrip("/")
+        except Exception as e:
+            log.warning("server config: %s", e)
+            scratch = ""
+        if scratch:
+            live.sort(key=lambda p: (p.get("workspaceRoot") or "").rstrip("/") != scratch)
+        return {"projects": [{"id": render.short_id(p["id"]), "title": p.get("title")} for p in live],
                 "call": self.voice is not None}
 
     # ---- thread view --------------------------------------------------------
