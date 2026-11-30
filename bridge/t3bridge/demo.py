@@ -14,8 +14,13 @@ SCREENS = Path(__file__).parent / "demo_screens"
 NOW = datetime.now(timezone.utc)
 
 
-def _ts(minutes_ago: float) -> str:
-    return (NOW - timedelta(minutes=minutes_ago)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+def _ts(minutes_ago: float, now: datetime | None = None) -> str:
+    return ((now or NOW) - timedelta(minutes=minutes_ago)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _now() -> str:
+    """The time now, for what happens after the bridge starts (the made-up threads use NOW)."""
+    return _ts(0, datetime.now(timezone.utc))
 
 
 def _run(run, start_min, items):
@@ -50,6 +55,12 @@ DEPS = """Most upgrades were clean. Two need a decision:
 2. **Test runner 2 → 3** changes snapshot paths, so every snapshot gets rewritten.
 
 Everything else is updated and the tests pass."""
+
+
+# Canned answers to a reply in a thread; other threads get a generic one.
+REPLIES = {
+    "login": "Opened pull request #142, *Fix the session cookie race*. CI is running.",
+}
 
 
 def _threads():
@@ -199,19 +210,23 @@ class DemoT3:
                 r = t["pendingRuntimeRequest"]
                 reqs.append({"id": r["id"], "kind": r["kind"], "status": "pending",
                              "responseCapability": {"type": "live"}})
-            return {"projection": {"runtimeRequests": reqs,
-                                   "turnItems": [dict(i) for i in self.items.get(tid, [])]}}
+            items = [dict(i) for i in self.items.get(tid, [])]
+            return {"projection": {"runtimeRequests": reqs, "turnItems": items, "visibleTurnItems": items}}
+
+    def thread_bounded(self, tid):
+        return self.thread_snapshot(tid)
 
     # ---- writes ----
     def _add(self, tid, kind, **fields):
         items = self.items.setdefault(tid, [])
         o = (items[-1]["ordinal"] if items else 1_000_000) + 1
         run = self.threads[tid].get("activeRunId") or f"run-{o}"
+        now = _now()
         items.append({"type": kind, "ordinal": o, "runId": run, "status": "completed",
-                      "startedAt": _ts(0), "completedAt": _ts(0), "createdBy": "user", **fields})
+                      "startedAt": now, "completedAt": now, "createdBy": "user", **fields})
         t = self.threads[tid]
         t["itemCount"] = len(items)
-        t["updatedAt"] = _ts(0)
+        t["updatedAt"] = _now()
 
     def _work_then_reply(self, tid, reply):
         def go():
@@ -222,7 +237,7 @@ class DemoT3:
             with self.lock:
                 self._add(tid, "assistant_message", text=reply, streaming=False)
                 t = self.threads[tid]
-                t.update(status="completed", activeRunId=None, latestRunCompletedAt=_ts(0))
+                t.update(status="completed", activeRunId=None, latestRunCompletedAt=_now())
         threading.Thread(target=go, daemon=True).start()
 
     def send_message(self, tid, text, **_kw):
@@ -230,7 +245,7 @@ class DemoT3:
             t = self.threads[tid]
             t.update(status="running", activeRunId=f"run-{uuid.uuid4().hex[:6]}", pendingRuntimeRequest=None)
             self._add(tid, "user_message", text=text)
-        self._work_then_reply(tid, "Done. (This is the demo bridge, so this reply is canned.)")
+        self._work_then_reply(tid, REPLIES.get(tid, "Done. (This is the demo bridge, so this reply is canned.)"))
         return {"sequence": 1}
 
     def respond_approval(self, tid, request_id, decision, **_kw):
@@ -275,8 +290,8 @@ class DemoT3:
         tid = f"new-{uuid.uuid4().hex[:6]}"
         with self.lock:
             self.threads[tid] = {"id": tid, "projectId": project_id, "title": title, "status": "running",
-                                 "createdBy": "user", "createdAt": _ts(0), "updatedAt": _ts(0),
-                                 "latestRunCompletedAt": None, "lastVisitedAt": _ts(0), "itemCount": 0,
+                                 "createdBy": "user", "createdAt": _now(), "updatedAt": _now(),
+                                 "latestRunCompletedAt": None, "lastVisitedAt": _now(), "itemCount": 0,
                                  "pendingRuntimeRequest": None, "lineage": {"parentThreadId": None},
                                  "activeRunId": "run-new", "runtimeMode": "approval-required",
                                  "modelSelection": model}
