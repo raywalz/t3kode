@@ -12,9 +12,9 @@ as a tap (a sloppy tap on e-ink often reads as a swipe), not KOReader's alternat
 characters or word deletes.
 
 Android style (Gboard's layout) has the same rows, with ?123 and =\< pages, a comma
-and a period beside the space bar, and digits on the top row's corners: hold q for 1,
-w for 2, and so on. Shift, sentence capitals, ". ", the space-bar swipe and backspace
-work as on the iOS style; a space or ' on ?123 doesn't go back to the letters.
+and a period beside the space bar, and digits on the top row's corners: hold q and
+tap 1 in its popup (beside the accents), and so on. Shift, sentence capitals, ". ",
+the space-bar swipe and backspace work as on the iOS style; a space or ' on ?123 doesn't go back to the letters.
 
 Only T3's boxes use them; the rest of KOReader keeps its own keyboard.
 --]]
@@ -95,10 +95,12 @@ local function androidLayout()
     local blank = { "", "", "", "", "", "", "", "", "", "" }
     local top = row("qwertyuiop", blank, blank)
     for i, key in ipairs(top) do
-        -- Gboard shows each top-row key's digit in its corner; holding the key types it.
+        -- Gboard shows each top-row key's digit in its corner. Holding the key opens its
+        -- popup with the digit on top (where the other case was) and the accents around it.
         local digit = tostring(i % 10)
-        key[1].alt_label, key[2].alt_label = digit, digit
-        key.t3_hold = digit
+        for layer = 1, 2 do
+            key[layer].alt_label, key[layer].north = digit, digit
+        end
     end
     local function bottom(mode_label)
         return {
@@ -194,14 +196,6 @@ function IosKeyboard:addKeys()
             if not role then
                 -- A swipe types the key, as a tap would.
                 key.swipe_callback = key.callback and function() key.callback() end
-                local digit = letters and self.KEYS[i][j].t3_hold
-                if digit then
-                    key.hold_cb_is_popup = nil
-                    key.hold_callback = function()
-                        self.swallow_release = true -- the lift isn't also a tap on the letter
-                        self:addChar(digit)
-                    end
-                end
             else
                 -- Function keys are gray, as on iOS; shift goes white while it's on.
                 -- Gboard's space bar is a white key too.
@@ -290,14 +284,8 @@ end
 -- swallowed, so it doesn't land as a tap on backspace or the key it slid onto.
 -- A finger wobbling while it holds is a hold_pan, and doesn't stop it.
 local HOLDING = { hold = true, hold_pan = true }
-local RELEASE = { hold_release = true, pan_release = true }
 function IosKeyboard:handleEvent(event)
     local ges = event.handler == "onGesture" and event.args and event.args[1]
-    -- After a hold that typed a digit: its lift (on whichever key is there after a redraw).
-    if self.swallow_release and ges and not HOLDING[ges.ges] then
-        self.swallow_release = nil
-        if RELEASE[ges.ges] then return true end
-    end
     if self.repeat_tick and ges and not HOLDING[ges.ges] then
         self:stopRepeat()
         if ges.ges == "hold_release" or ges.ges == "pan_release" then return true end
