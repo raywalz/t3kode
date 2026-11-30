@@ -27,6 +27,7 @@ p { margin: 0 0 0.45em 0; }
 h3, h4, h5, h6 { margin: 0.6em 0 0.25em 0; font-size: 1em; font-weight: bold; }
 h3 { font-size: 1.1em; }
 ul, ol { margin: 0 0 0.45em 0; padding-left: 1.3em; }
+ul ul, ol ul { list-style-type: disc; }
 li { margin: 0 0 0.15em 0; }
 pre { margin: 0.3em 0 0.5em 0; padding: 0.3em; font-family: monospace; font-size: 0.82em;
       white-space: pre-wrap; border: 1px solid #888; }
