@@ -42,7 +42,9 @@ break it until the bridge catches up ([notes](docs/t3-api.md)).
   shift for one letter (tap twice or hold for caps lock), capitals at the start of a
   sentence, two spaces for ". ", a swipe on the space bar to move the cursor, and
   backspace that repeats while held (letters, then words).
-  Settings → Keyboard switches back to KOReader's own.
+  Settings → Keyboard switches to an Android-style one (Gboard's layout: ?123 and =\<
+  pages, comma and period beside the space bar, hold a top-row letter for its digit),
+  or back to KOReader's own.
 - **Plan mode:** the Plan toggle in the reply box (and when starting a thread) has the
   agent propose a plan first. When a plan is waiting, an Implement plan button starts the
   work, the same as the app's Implement. Typing a reply with Plan on revises the plan.
