@@ -38,7 +38,11 @@ break it until the bridge catches up ([notes](docs/t3-api.md)).
   (single or multiple choice) are buttons, answered the same way the desktop app
   answers them. After each turn, a small model suggests a few likely replies; the
   Reply button offers them, with Type… below. Typed replies use a box that grows
-  with the text.
+  with the text. The keyboard is iPhone-style: four rows of bigger keys, 123 and #+= pages,
+  shift for one letter (tap twice or hold for caps lock), capitals at the start of a
+  sentence, two spaces for ". ", a swipe on the space bar to move the cursor, and
+  backspace that repeats while held (letters, then words).
+  Settings → Keyboard switches back to KOReader's own.
 - **Plan mode:** the Plan toggle in the reply box (and when starting a thread) has the
   agent propose a plan first. When a plan is waiting, an Implement plan button starts the
   work, the same as the app's Implement. Typing a reply with Plan on revises the plan.
