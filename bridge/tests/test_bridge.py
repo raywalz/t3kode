@@ -59,7 +59,8 @@ class FakeT3:
         return {"devices": [], "sessions": []}
 
     def server_config(self):
-        return {"settings": {**self.settings,
+        return {"scratchWorkspaceRoot": getattr(self, "scratch_root", None),
+                "settings": {**self.settings,
                              "favorites": [{"provider": "x", "model": "m"}, {"provider": "y", "model": "m"}],
                              "providerModelPreferences": {"x": {"hiddenModels": ["secret"]}}},
                 "providers": self.providers}
@@ -1901,6 +1902,15 @@ class VoiceTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             self.v.start_new(render.short_id("p1"), mode="weird")
         self.assertEqual(self.tw.placed, [])
+
+    def test_no_project_comes_first_in_the_new_thread_list(self):
+        # Found by the server's scratch folder, as T3 does, not by its title.
+        self.t3.projects.append({"id": "p3", "title": "No project", "workspaceRoot": "/w/no-project"})
+        self.t3.projects.append({"id": "p4", "title": "Scratch", "workspaceRoot": "/home/x/.t3/scratch/"})
+        self.t3.scratch_root = "/home/x/.t3/scratch"
+        self.b.refresh()
+        titles = [p["title"] for p in self.b.projects()["projects"]]
+        self.assertEqual(titles, ["Scratch", "Alpha", "Beta", "No project"])
 
     def test_lists_say_whether_calls_work(self):
         self.assertTrue(self.b.thread_list()["call"])
