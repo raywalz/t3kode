@@ -113,14 +113,24 @@ function T3:pageBreakYou()
     return self.settings:nilOrTrue("page_break_you")
 end
 
---- The text boxes' keyboard: iOS style (the default), or KOReader's own.
-function T3:iosKeyboard()
-    return self.settings:nilOrTrue("ios_keyboard")
+--- The text boxes' keyboard: "ios" (the default), "android", or "koreader" (KOReader's own).
+function T3:keyboardStyle()
+    local style = self.settings:readSetting("keyboard")
+    if style then return style end
+    -- Before Android style, a yes/no setting chose between iOS style and KOReader's.
+    return self.settings:isFalse("ios_keyboard") and "koreader" or "ios"
 end
+
+local KEYBOARD_NEXT = { ios = "android", android = "koreader", koreader = "ios" }
+local KEYBOARD_NAMES = {
+    ios = _("Keyboard: iOS style"),
+    android = _("Keyboard: Android style"),
+    koreader = _("Keyboard: KOReader's"),
+}
 
 --- The InputText class for T3's text boxes (nil: KOReader's, with its keyboard).
 function T3:inputClass()
-    return self:iosKeyboard() and Keyboard.InputText or nil
+    return Keyboard.inputClass(self:keyboardStyle())
 end
 
 --- Call me's mode: a call that stays up as a microphone (the default), or one call per reply.
@@ -206,10 +216,10 @@ function T3:showSettings()
             end,
         }},
         {{
-            text = self:iosKeyboard() and _("Keyboard: iOS style")
-                or _("Keyboard: KOReader's"),
+            text = KEYBOARD_NAMES[self:keyboardStyle()] or KEYBOARD_NAMES.ios,
             callback = function()
-                self.settings:saveSetting("ios_keyboard", not self:iosKeyboard())
+                self.settings:saveSetting("keyboard", KEYBOARD_NEXT[self:keyboardStyle()] or "ios")
+                self.settings:delSetting("ios_keyboard")
                 self.settings:flush()
                 reopen()
             end,
@@ -2730,7 +2740,7 @@ function T3:compose(o)
         width = Device.screen:getWidth(),
         use_available_height = not o.one_line,
         inputtext_class = self:inputClass(),
-        t3_prose = true, -- sentence capitals and ". " on the iOS-style keyboard
+        t3_prose = true, -- sentence capitals and ". " on the iOS- and Android-style keyboards
         buttons = { row },
     }
     dialog.onCloseWidget = function(d)
