@@ -32,7 +32,10 @@ break it until the bridge catches up ([notes](docs/t3-api.md)).
   into "Worked for 1m 12s" like T3's own apps, with the files a turn changed in one
   line under its reply ("3 files changed · +120 −30"; tap it for the list). Tap a fold to see its steps, or a
   subagent to open its thread. Text you quoted from a reply shows as a quote, with your
-  comment under it. Images in replies and attachments show inline (shrunk
+  comment under it. To quote a reply yourself, as the app's Cite does, hold on a word, drag to
+  select, and tap **Quote in reply** (or **Copy**). Say what you like about the quote (or
+  nothing), then Back to quote more, or Send. Leaving a reply box with Back keeps the reply,
+  quotes and all, until you send it or tap Clear; Reply brings it back. Images in replies and attachments show inline (shrunk
   and grayscale when ImageMagick is installed); tap one to view it full screen.
 - **Replies:** T3's pending approvals (Allow / Allow for session / Decline) and questions
   (single or multiple choice) are buttons, answered the same way the desktop app

@@ -144,6 +144,8 @@ class DemoT3:
         for th, items in _threads():
             for n, it in enumerate(items):
                 it.setdefault("ordinal", 1_000_000 + n + 1)
+                if it.get("type") == "assistant_message":
+                    it.setdefault("messageId", f"msg-{it['ordinal']}")
             self.threads[th["id"]] = th
             self.items[th["id"]] = items
         self.projects = [{"id": "app", "title": "my-app", "defaultModelSelection": None},
@@ -151,7 +153,7 @@ class DemoT3:
 
     # ---- reads ----
     def environment(self):
-        return {"serverVersion": "demo", "orchestrationProtocolVersion": 2,
+        return {"environmentId": "demo", "serverVersion": "demo", "orchestrationProtocolVersion": 2,
                 "capabilities": {"threadStop": True}}
 
     def auth_session(self):
@@ -223,7 +225,8 @@ class DemoT3:
         run = self.threads[tid].get("activeRunId") or f"run-{o}"
         now = _now()
         items.append({"type": kind, "ordinal": o, "runId": run, "status": "completed",
-                      "startedAt": now, "completedAt": now, "createdBy": "user", **fields})
+                      "startedAt": now, "completedAt": now, "createdBy": "user",
+                      **({"messageId": f"msg-{o}"} if kind == "assistant_message" else {}), **fields})
         t = self.threads[tid]
         t["itemCount"] = len(items)
         t["updatedAt"] = _now()

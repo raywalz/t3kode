@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+import urllib.parse
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -252,6 +253,7 @@ class Bridge:
         self.last_device_at = 0.0
         self._config: tuple[float, dict] | None = None  # (fetched at, server config)
         self.stop_capability = True
+        self.environment_id: str | None = None  # T3's environment, for citation links
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="suggest")
         # Fetches transcripts in the background for list previews (T3's own preview
         # field, latestVisibleMessage, is usually null).
@@ -263,6 +265,7 @@ class Bridge:
     def start(self) -> None:
         env = self.client.environment()
         self.stop_capability = bool((env.get("capabilities") or {}).get("threadStop", False))
+        self.environment_id = env.get("environmentId")
         log.info("T3 %s, protocol %s", env.get("serverVersion"), env.get("orchestrationProtocolVersion"))
         if self.token_keeper:
             self.token_keeper.check()
@@ -945,15 +948,62 @@ class Bridge:
                 self.done_requests.popitem(last=False)
         return result
 
+    def cite(self, short: str, selected: str) -> dict:
+        """Words you selected in the thread view, as a citation of the agent's reply they
+        came from: {"quote": the reply's own text there, "cite": the link to send with
+        `reply`}. The newest reply that has them wins."""
+        if not isinstance(selected, str) or not selected.strip():
+            raise BridgeError(400, "send the selected `text`")
+        t = self._thread(short)
+        items, _entries = self._load(t)
+        for it in reversed(items):
+            if it.get("type") != "assistant_message" or it.get("streaming") or not it.get("messageId"):
+                continue
+            text = render.rendered_text(render.split_replies(it.get("text") or "")[0])
+            span = render.find_quote(text, selected)
+            if span is None:
+                continue
+            sel = render.citation_selector(text, *span)
+            if len(sel["text"]) > render.CITE_MAX:
+                raise BridgeError(400, "that's too long to quote")
+            if not self.environment_id:
+                self.environment_id = self.client.environment().get("environmentId")
+            if not self.environment_id:
+                raise BridgeError(502, "T3 didn't say which environment it is")
+            href = render.citation_href(self.environment_id, t["id"], it["messageId"], sel)
+            return {"quote": sel["text"], "cite": href}
+        raise BridgeError(400, "only text from one of the agent's replies can be quoted")
+
     def reply(self, short: str, reply_id: str | None = None, text: str | None = None,
               client_msg_id: str | None = None, progress: bool = False,
               expand: frozenset[str] = frozenset(), mode: str | None = None,
-              deliver: str | None = None) -> dict:
+              deliver: str | None = None, quotes: list | None = None) -> dict:
         """`mode` ("plan" or "default"): for typed text, switch plan mode first.
         `deliver`: for typed text while a turn runs, "queue" it for after the turn or
-        "steer" the turn with it (T3 queues it anyway when the turn can't take it)."""
+        "steer" the turn with it (T3 queues it anyway when the turn can't take it).
+        `quotes`: [{"cite": a link from `cite()`, "comment": what you said about it}],
+        sent ahead of `text` as the app's composer sends quotes: the comment goes in the
+        quote's link (T3's citation comment), and `text` is the message itself."""
         if deliver not in (None, "queue", "steer"):
             raise BridgeError(400, "deliver is `queue` or `steer`")
+        if quotes:
+            if reply_id or not isinstance(quotes, list):
+                raise BridgeError(400, "`quotes` is a list, and doesn't go with `reply`")
+            links = []
+            for q in quotes:
+                cite = q.get("cite") if isinstance(q, dict) else None
+                comment = q.get("comment") if isinstance(q, dict) else None
+                if not isinstance(cite, str) or not re.fullmatch(r"t3-citation://v1/[^\s()?]+\?[^\s()]+", cite) \
+                        or "comment" in urllib.parse.parse_qs(cite.split("?", 1)[1]):
+                    raise BridgeError(400, "each quote's `cite` is a link from /cite")
+                comment = comment.strip() if isinstance(comment, str) else ""
+                if len(comment) > render.CITE_MAX:
+                    raise BridgeError(400, "a quote's comment is too long")
+                if comment:
+                    cite += "&" + urllib.parse.urlencode({"comment": comment})
+                links.append(render.citation_link(cite))
+            # As the app's composer: each quote followed by a space, then the message.
+            text = " ".join(links) + (" " + text.strip() if text and text.strip() else "")
         self.last_device_at = time.monotonic()
         t = self._thread(short)
 

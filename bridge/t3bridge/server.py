@@ -59,6 +59,7 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
         ("POST", re.compile(r"^/v1/threads/(\w+)/queue$"), "queue"),
         ("GET", re.compile(r"^/v1/threads/(\w+)/wait$"), "wait"),
         ("POST", re.compile(r"^/v1/threads/(\w+)/reply$"), "reply"),
+        ("POST", re.compile(r"^/v1/threads/(\w+)/cite$"), "cite"),
         ("POST", re.compile(r"^/v1/threads/(\w+)/settle$"), "settle"),
         ("POST", re.compile(r"^/v1/threads/(\w+)/secret$"), "secret"),
         ("POST", re.compile(r"^/v1/threads/(\w+)/model$"), "set_model"),
@@ -261,7 +262,11 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
             return bridge.reply(short, reply_id=b.get("reply"), text=b.get("text"),
                                 client_msg_id=b.get("client_msg_id"), progress=bool(b.get("progress")),
                                 expand=frozenset(x for x in b.get("expand") or [] if isinstance(x, str)),
-                                mode=_mode(b), deliver=b.get("deliver") or None)
+                                mode=_mode(b), deliver=b.get("deliver") or None,
+                                quotes=b.get("quotes"))
+
+        def r_cite(self, q, short):
+            return bridge.cite(short, self._body().get("text"))
 
         def r_queue(self, q, short):
             b = self._body()

@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from datetime import date
@@ -102,7 +103,7 @@ class FakeT3:
         return {"isRepo": cwd != "/not-git", "refName": "main"}
 
     def environment(self):
-        return {"serverVersion": "test", "orchestrationProtocolVersion": 2,
+        return {"environmentId": "env-1", "serverVersion": "test", "orchestrationProtocolVersion": 2,
                 "capabilities": {"threadStop": True}}
 
     def shell_snapshot(self):
@@ -181,10 +182,10 @@ CONVERSATION = [
     item(1000002, "command_execution", input="cd x && ssh root@box 'ls' | head"),
     item(1000003, "dynamic_tool", toolName="Edit", input={"file_path": "/a/b/c.py"}),
     item(1000004, "reasoning", text="hmm"),
-    item(1000005, "assistant_message", text="**Done.** See `c.py`.", streaming=False),
+    item(1000005, "assistant_message", messageId="m1", text="**Done.** See `c.py`.", streaming=False),
     item(1000006, "checkpoint"),
     item(2000001, "user_message", text="Second", createdBy="user"),
-    item(2000002, "assistant_message", text="Answer two", streaming=False),
+    item(2000002, "assistant_message", messageId="m2", text="Answer two", streaming=False),
 ]
 
 
@@ -353,6 +354,30 @@ class CitationTests(unittest.TestCase):
         plain, _ = render.user_message(f"[q](t3-citation://v1/a?text={long})")
         self.assertEqual(plain, "“" + "x" * (render.QUOTE_MAX - 1) + "…”")
         self.assertEqual(render.user_message("plain [link](https://e.com)")[0], "plain [link](https://e.com)")
+
+
+    def test_selected_words_become_a_citation_like_the_apps(self):
+        md = 'Here is **the plan**:\n\n1. Reload without restarting\n2. Ship it\n\nSay ("hi") now.'
+        text = render.rendered_text(md)
+        self.assertEqual(text, 'Here is the plan:\nReload without restarting\nShip it\nSay ("hi") now.')
+        # MuPDF's words joined by spaces, with the list's numbers it draws.
+        start, end = render.find_quote(text, "2. Ship it Say")
+        self.assertEqual(text[start:end], "Ship it\nSay")
+        self.assertEqual(text[slice(*render.find_quote(text, '("hi") now.'))], '("hi") now.')
+        self.assertIsNone(render.find_quote(text, "not there"))
+        arrow = "Test runner 2 → 3 changes."
+        self.assertEqual(arrow[slice(*render.find_quote(arrow, "runner 2 →"))], "runner 2 →")
+        sel = render.citation_selector(text, start, end)
+        self.assertEqual(sel, {"text": "Ship it\nSay", "start": 44, "end": 55,
+                               "prefix": "plan: Reload without restarting ", "suffix": ' ("hi") now.'})
+        href = render.citation_href("env", "thread:x", "m 1", sel)
+        self.assertTrue(href.startswith("t3-citation://v1/env/thread%3Ax/m%201?text=Ship+it%0ASay&start=44"))
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query, keep_blank_values=True)
+        self.assertEqual(sorted(q), ["end", "prefix", "start", "suffix", "text"])
+        self.assertEqual(q["prefix"], [sel["prefix"]])
+        # Context is at most 32 UTF-16 units, and an emoji counts two.
+        sel = render.citation_selector("😀" * 40 + "x", 40, 41)
+        self.assertEqual(sel["prefix"], "😀" * 16)
 
 
 class BridgeTests(unittest.TestCase):
@@ -1020,6 +1045,41 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(any(r["kind"] == "plan" for r in self.b.thread_view(self.s1)["replies"]))
         with self.assertRaises(BridgeError):
             self.b.reply(self.s1, reply_id=f"p:{render.short_id('plan-1')}", client_msg_id="ip2")
+
+    def test_cite_selected_words_then_reply_with_the_quote(self):
+        c = self.b.cite(self.s1, "Done. See c.py.")
+        self.assertEqual(c["quote"], "Done. See c.py.")
+        self.assertTrue(c["cite"].startswith("t3-citation://v1/env-1/t1/m1?text=Done.+See+c.py."))
+        self.b.reply(self.s1, text="  why this file? ", quotes=[{"cite": c["cite"]}], client_msg_id="q1")
+        sent = [x for x in self.t3.calls if x[0] == "send_message"][-1][1]
+        self.assertEqual(sent, ("t1", f"[Assistant quote]({c['cite']}) why this file?"))
+        _plain, body = render.user_message(sent[1])
+        self.assertEqual(body, "<blockquote><p>Done. See c.py.</p></blockquote><p>why this file?</p>")
+        # Several quotes, each with its comment (in its link, as T3's citation comment),
+        # then a message about none of them.
+        c2 = self.b.cite(self.s1, "Answer two")
+        self.b.reply(self.s1, text="Also, unrelated: (ship it)",
+                     quotes=[{"cite": c["cite"], "comment": " why (this)? "}, {"cite": c2["cite"], "comment": ""}],
+                     client_msg_id="q2")
+        sent = [x for x in self.t3.calls if x[0] == "send_message"][-1][1][1]
+        self.assertEqual(sent, f"[Assistant quote]({c['cite']}&comment=why+%28this%29%3F) "
+                               f"[Assistant quote]({c2['cite']}) Also, unrelated: (ship it)")
+        self.assertEqual(render.user_message(sent)[1],
+                         "<blockquote><p>Done. See c.py.</p></blockquote><p>why (this)?</p>"
+                         "<blockquote><p>Answer two</p></blockquote><p>Also, unrelated: (ship it)</p>")
+        # Quotes alone are a reply.
+        self.b.reply(self.s1, quotes=[{"cite": c2["cite"], "comment": "this"}], client_msg_id="q3")
+        sent = [x for x in self.t3.calls if x[0] == "send_message"][-1][1][1]
+        self.assertEqual(sent, f"[Assistant quote]({c2['cite']}&comment=this)")
+        with self.assertRaises(BridgeError) as e:
+            self.b.cite(self.s1, "Second")  # your own message, not a reply
+        self.assertEqual(e.exception.status, 400)
+        for bad in ({"quotes": [{"cite": "https://e.com"}], "text": "x"}, {"quotes": "nope", "text": "x"},
+                    {"quotes": [{"cite": c["cite"] + ") [x](y"}], "text": "x"},
+                    {"quotes": [{"cite": c["cite"]}], "reply_id": "c:continue"},
+                    {"quotes": [{"cite": c["cite"] + "&comment=x"}], "text": "x"}):
+            with self.assertRaises(BridgeError):
+                self.b.reply(self.s1, **bad)
 
     def test_typed_reply_switches_plan_mode_first(self):
         self.b.reply(self.s1, text="Plan the cache", mode="plan", client_msg_id="pm1")
