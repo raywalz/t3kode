@@ -30,6 +30,7 @@ local T = require("ffi/util").template
 
 local Api = require("t3_api")
 local Gestures = require("t3_gestures")
+local Keyboard = require("t3_keyboard")
 local ThreadView = require("t3_threadview")
 
 local LIST_LIMIT = 8
@@ -110,6 +111,16 @@ end
 --- Start each of your messages at the top of a page (on unless turned off).
 function T3:pageBreakYou()
     return self.settings:nilOrTrue("page_break_you")
+end
+
+--- The text boxes' keyboard: iOS style (the default), or KOReader's own.
+function T3:iosKeyboard()
+    return self.settings:nilOrTrue("ios_keyboard")
+end
+
+--- The InputText class for T3's text boxes (nil: KOReader's, with its keyboard).
+function T3:inputClass()
+    return self:iosKeyboard() and Keyboard.InputText or nil
 end
 
 --- Call me's mode: a call that stays up as a microphone (the default), or one call per reply.
@@ -195,6 +206,15 @@ function T3:showSettings()
             end,
         }},
         {{
+            text = self:iosKeyboard() and _("Keyboard: iOS style")
+                or _("Keyboard: KOReader's"),
+            callback = function()
+                self.settings:saveSetting("ios_keyboard", not self:iosKeyboard())
+                self.settings:flush()
+                reopen()
+            end,
+        }},
+        {{
             text = self:micMode() and _("Call me: stay on the call")
                 or _("Call me: one call per reply"),
             callback = function()
@@ -221,7 +241,7 @@ function T3:showSettings()
     }
     -- With OpenAI set up on the bridge: who transcribes calls (after the Call me row).
     if self:hasOpenAI() then
-        table.insert(rows, 4, {{
+        table.insert(rows, 5, {{
             text = self:transcriber() == "openai" and _("Transcription: OpenAI (live)")
                 or _("Transcription: Twilio"),
             callback = function()
@@ -246,6 +266,7 @@ function T3:editSetting(key, title, hint, secret)
         input = self.settings:readSetting(key) or "",
         input_hint = hint,
         text_type = secret and "password" or nil,
+        inputtext_class = self:inputClass(),
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
             {
@@ -795,7 +816,7 @@ end
 -- ---------------------------------------------------------------------------
 -- reloading
 
-local MODULES = { "t3_api", "t3_gestures", "t3_threadview" }
+local MODULES = { "t3_api", "t3_gestures", "t3_keyboard", "t3_threadview" }
 
 function T3:onT3Reload()
     self:reloadPlugin()
@@ -2595,6 +2616,7 @@ function T3:enterSecret(view, step, values)
         input_hint = (fields and (str(field.placeholder) or str(field.label)))
             or str(p.placeholder) or _("Secret"),
         text_type = (not fields or field.secret ~= false) and "password" or nil,
+        inputtext_class = self:inputClass(),
         buttons = {{
             { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
             {
@@ -2707,6 +2729,8 @@ function T3:compose(o)
         allow_newline = not o.one_line,
         width = Device.screen:getWidth(),
         use_available_height = not o.one_line,
+        inputtext_class = self:inputClass(),
+        t3_prose = true, -- sentence capitals and ". " on the iOS-style keyboard
         buttons = { row },
     }
     dialog.onCloseWidget = function(d)
