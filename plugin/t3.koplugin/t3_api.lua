@@ -230,11 +230,18 @@ end
 
 --- `mode`: "plan" or "default" switches plan mode before sending typed text; nil leaves it.
 --- `deliver`: while a turn runs, "queue" typed text for after it or "steer" the turn with it.
-function Api:reply(id, reply_id, text, progress, expand, mode, deliver)
+--- `quotes`: {{cite = a link from cite, comment = what you said about it}}, sent ahead of `text`.
+function Api:reply(id, reply_id, text, progress, expand, mode, deliver, quotes)
     return self:requestWithRetry("POST", "/v1/threads/" .. id .. "/reply", nil, {
         reply = reply_id, text = text, client_msg_id = Api.newMessageId(), progress = progress or nil,
-        expand = expand, mode = mode, deliver = deliver,
+        expand = expand, mode = mode, deliver = deliver, quotes = quotes,
     })
+end
+
+--- Words selected in a thread, as a quote of the agent's reply they came from:
+--- {quote = its text, cite = the link for reply's `quotes`}.
+function Api:cite(id, text)
+    return self:requestWithRetry("POST", "/v1/threads/" .. id .. "/cite", nil, { text = text })
 end
 
 --- A queued message: "send" it now, "steer" the running turn with it, "remove" it, or

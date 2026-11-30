@@ -1339,6 +1339,10 @@ local SHORT_LABELS = { ["c:summarize"] = _("Summarize"), ["c:continue"] = _("Con
 --- The Reply button: Continue / Summarize in one row at the top, then the suggested
 --- replies, then Type… to write your own. With none of those it goes straight to typing.
 function T3:showReplyDialog(view, quick, suggestions, can_type)
+    -- A reply with quotes is waiting: Reply goes back to it.
+    if can_type and str(view.typed) == "message" and self.drafts and self.drafts[view.id] then
+        return self:typeReply(view)
+    end
     if #quick == 0 and #suggestions == 0 and view.call ~= true then return self:typeReply(view) end
     local dialog
     local function closing(b)
@@ -1875,6 +1879,7 @@ function T3:showThread(view, opts)
         wide_links = { ["t3:older"] = true },
         refresh = (opts.update and old) and "ui" or "full",
         title_hold_callback = function() self:viewActions(view) end,
+        select_callback = function(text, done) self:quoteSelection(view, text, done) end,
         scroll_callback = function(at_end)
             if self.viewer == viewer then self.pin_at_bottom = at_end end
         end,
@@ -2085,6 +2090,131 @@ function T3:queuedMessage(view, item)
     UIManager:show(dialog)
 end
 
+--- `text` cut to about `n` bytes, at a character boundary, with "…" if cut.
+local function clip(text, n)
+    if #text <= n then return text end
+    return text:sub(1, n):gsub("[\128-\191]*$", ""):gsub("[\192-\255]$", "") .. "…"
+end
+
+--- Words selected in a thread: offer to quote them in a reply, as the app's Cite does.
+--- The bridge finds the agent's reply they came from. A thread's reply draft collects
+--- quotes until it's sent or cleared (self.drafts[id] = {quotes = {{cite, quote, comment}},
+--- text = the message}), so one reply can quote several things. Each quote has its own
+--- comment (T3's citation comment); the message is for anything else. Closing a box never
+--- drops the draft: only Clear does.
+function T3:quoteSelection(view, text, done)
+    local shown = clip(text:gsub("%s+", " "), 240)
+    local draft = self.drafts and self.drafts[view.id]
+    local dialog
+    local function close()
+        UIManager:close(dialog)
+        done()
+    end
+    local row = { { text = _("Cancel"), callback = close } }
+    if Device:hasClipboard() then
+        -- KOReader's own clipboard: hold in any text box (the reply box too) to paste.
+        table.insert(row, {
+            text = _("Copy"),
+            callback = function()
+                close()
+                Device.input.setClipboardText(text)
+                notify(_("Copied. Hold in a text box to paste."), 2)
+            end,
+        })
+    end
+    table.insert(row, {
+        text = draft and #draft.quotes > 0 and T(_("Add to reply (%1)"), #draft.quotes + 1)
+            or _("Quote in reply"),
+        enabled = str(view.typed) == "message",
+        callback = function()
+            close()
+            local ok, result = withBusy(_("Quoting…"), function() return self.api:cite(view.id, text) end)
+            if not ok then return notify(result) end
+            self.drafts = self.drafts or {}
+            draft = self.drafts[view.id] or { quotes = {}, text = "" }
+            self.drafts[view.id] = draft
+            table.insert(draft.quotes, { cite = result.cite, quote = str(result.quote) or text, comment = "" })
+            self:quoteComment(view, draft.quotes[#draft.quotes])
+        end,
+    })
+    dialog = ButtonDialog:new{
+        title = "“" .. shown .. "”",
+        buttons = { row },
+        tap_close_callback = done,
+    }
+    UIManager:show(dialog)
+end
+
+--- Send a typed reply with the thread's draft quotes, if any. The draft goes once it's
+--- sent; if sending fails it stays, with `text` as its message, for Reply to bring back.
+function T3:sendTyped(view, text, deliver, mode)
+    local draft = self.drafts and self.drafts[view.id]
+    local ok, result = withBusy(deliver == "queue" and _("Queueing…") or _("Sending…"), function()
+        local quotes
+        if draft and #draft.quotes > 0 then
+            quotes = {}
+            for _i, q in ipairs(draft.quotes) do
+                table.insert(quotes, { cite = q.cite, comment = q.comment })
+            end
+        end
+        return self.api:reply(view.id, nil, text, self:showProgress(), self:expandList(view.id),
+            mode, deliver, quotes)
+    end)
+    if ok then
+        if draft and self.drafts[view.id] == draft then self.drafts[view.id] = nil end
+        self:showThread(result, { update = true, page = math.huge })
+    else
+        if draft then
+            draft.text = text or ""
+        elseif str(view.typed) == "message" and text and text:match("%S") then
+            self.drafts = self.drafts or {}
+            self.drafts[view.id] = { quotes = {}, text = text }
+        end
+        notify(result)
+    end
+end
+
+--- The box for what you have to say about one quote (optional). Back keeps it and returns
+--- to the thread (to quote more, or tap Reply for the rest of the reply), Remove takes this
+--- quote out, Send sends the whole reply.
+function T3:quoteComment(view, quote)
+    local draft = self.drafts[view.id]
+    local removed = false
+    local working = str(view.state) == "working"
+    self:compose{
+        title = str(view.title) or _("Reply"),
+        description = "“" .. clip(quote.quote, 600) .. "”",
+        input = quote.comment,
+        hint = _("About this quote (optional)"),
+        allow_empty = true,
+        cancel_text = _("Back"),
+        extras = { {
+            text = _("Remove"),
+            callback = function()
+                removed = true
+                if self.compose_dialog then UIManager:close(self.compose_dialog) end
+            end,
+        } },
+        send_text = working and _("Queue") or _("Send"),
+        on_send = function()
+            UIManager:nextTick(function() self:sendTyped(view, draft.text, working and "queue" or nil) end)
+        end,
+        on_close = function(text, sent)
+            if removed then
+                for i, q in ipairs(draft.quotes) do
+                    if q == quote then table.remove(draft.quotes, i) break end
+                end
+                if #draft.quotes == 0 and not draft.text:match("%S") then self.drafts[view.id] = nil end
+                return
+            end
+            quote.comment = text
+            if not sent then
+                notify(_("Kept. Hold and drag to quote more, or tap Reply to finish."), 3)
+            end
+        end,
+    }
+end
+
 --- `initial`: text to start the box with (a spoken reply from Call me).
 function T3:typeReply(view, initial)
     -- What the microphone collected under this thread goes in first.
@@ -2097,6 +2227,22 @@ function T3:typeReply(view, initial)
     -- The box covers the thread, so its title bar names the thread; a question being
     -- answered goes under it.
     local question = typed == "answer" and p and (str(p.text) or _("Answer")) or nil
+    -- A message is the thread's reply draft: Back keeps it (quotes and text) for Reply to
+    -- bring back, Clear throws it away. (On a call, the microphone's draft does that job,
+    -- unless there are quotes.)
+    local draft = typed == "message" and self.drafts and self.drafts[view.id] or nil
+    local keeps = typed == "message" and (draft ~= nil or not self.mic)
+    local cleared = false
+    if draft then
+        local lines = {}
+        for _i, q in ipairs(draft.quotes) do
+            table.insert(lines, "“" .. clip(q.quote, #draft.quotes == 1 and 400 or 160) .. "”")
+            if q.comment:match("%S") then table.insert(lines, "   → " .. clip(q.comment, 160)) end
+        end
+        if #lines > 0 then question = table.concat(lines, "\n") end
+        initial = joinWords(draft.text, initial)
+    end
+    local quoted = draft ~= nil and #draft.quotes > 0
     -- A message (not an answer) can switch plan mode, as the app's Plan toggle does.
     local plan
     if typed == "message" and view.plan_mode == true then
@@ -2104,22 +2250,22 @@ function T3:typeReply(view, initial)
     end
     local function send(text, deliver)
         local mode = plan and (plan.on and "plan" or "default") or nil
-        local ok, result = withBusy(deliver == "queue" and _("Queueing…") or _("Sending…"), function()
-            return self.api:reply(view.id, nil, text, self:showProgress(), self:expandList(view.id),
-                mode, deliver)
-        end)
-        if ok then
-            self:showThread(result, { update = true, page = math.huge })
-        else
-            notify(result)
-        end
+        self:sendTyped(view, text, deliver, mode)
     end
     -- While the agent works, a message waits for the turn to end (Queue, as the app does
     -- by default), or goes into the running turn (Steer).
     local working = typed == "message" and str(view.state) == "working"
     local extras = {}
     if plan then table.insert(extras, plan.button) end
-    if self.mic then
+    if keeps then
+        table.insert(extras, {
+            text = _("Clear"),
+            callback = function()
+                cleared = true
+                if self.compose_dialog then UIManager:close(self.compose_dialog) end
+            end,
+        })
+    elseif self.mic then
         table.insert(extras, {
             text = _("Clear"),
             callback = function()
@@ -2132,17 +2278,33 @@ function T3:typeReply(view, initial)
         title = str(view.title) or _("Reply"),
         description = question,
         input = initial,
-        hint = typed == "answer" and _("Your answer") or _("Message"),
+        hint = typed == "answer" and _("Your answer") or quoted and _("Message (optional)") or _("Message"),
+        allow_empty = quoted, -- the quotes alone are a reply
         send_text = working and _("Queue") or _("Send"),
-        -- On the call, this box is the thread's draft: Back returns to reading and keeps
-        -- it (see on_close), Clear empties it. Without a call, Cancel throws it away.
-        cancel_text = self.mic and _("Back") or nil,
+        -- Back returns to reading and keeps the reply (see on_close). Only an answer to a
+        -- question has Cancel, which throws it away.
+        cancel_text = (keeps or self.mic) and _("Back") or nil,
         extras = extras,
         alt = working and { text = _("Steer"), on_send = function(text) send(text, "steer") end } or nil,
         on_send = function(text) send(text, working and "queue" or nil) end,
-        -- With the microphone on, this box is the thread's draft: closing it without
-        -- sending (Cancel) puts what's in it back, edits included, to keep adding to.
         on_close = function(text, sent)
+            if keeps then
+                if sent then return end
+                if cleared then
+                    self.drafts[view.id] = nil
+                elseif text:match("%S") or quoted then
+                    self.drafts = self.drafts or {}
+                    local d = self.drafts[view.id] or { quotes = {}, text = "" }
+                    d.text = text
+                    self.drafts[view.id] = d
+                    notify(_("Reply kept. Tap Reply to finish it."), 2)
+                else
+                    self.drafts[view.id] = nil
+                end
+                return
+            end
+            -- With the microphone on, this box is the thread's draft: closing it without
+            -- sending (Back) puts what's in it back, edits included, to keep adding to.
             local mic = self.mic
             if not mic then return end
             mic.drafts[view.id] = (not sent and text:match("%S")) and text or nil
@@ -2707,7 +2869,7 @@ function T3:compose(o)
             text = o.alt.text,
             callback = function()
                 local text = dialog:getInputText()
-                if not text:match("%S") then return end
+                if not text:match("%S") and not o.allow_empty then return end
                 dialog._t3_sent = true
                 UIManager:close(dialog)
                 o.alt.on_send(text)
@@ -2719,7 +2881,7 @@ function T3:compose(o)
         is_enter_default = true,
         callback = function()
             local text = dialog:getInputText()
-            if not text:match("%S") then return end
+            if not text:match("%S") and not o.allow_empty then return end
             dialog._t3_sent = true
             UIManager:close(dialog)
             o.on_send(text)
@@ -2757,7 +2919,7 @@ function T3:compose(o)
     -- What the box's main button does, for the microphone's "send" (1 or "send it").
     self.compose_send = function()
         local text = dialog:getInputText()
-        if not text:match("%S") then return end
+        if not text:match("%S") and not o.allow_empty then return end
         dialog._t3_sent = true
         UIManager:close(dialog)
         o.on_send(text)

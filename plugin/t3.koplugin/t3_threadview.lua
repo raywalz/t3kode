@@ -3,7 +3,8 @@ Full-screen thread view: a title bar, the conversation rendered as HTML
 (MuPDF, like KOReader's dictionary popups), and a table of reply buttons.
 
 Scrolling is page by page, which suits e-ink: swipe up/down, or tap the
-right/left half of the text.
+right/left half of the text. With `select_callback`, holding on the text and
+dragging selects words, as in KOReader's dictionary popups.
 --]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -76,6 +77,7 @@ local ThreadView = InputContainer:extend{
     refresh = "full", -- e-ink refresh on show: "full" flashes to clear ghosting, "ui" doesn't
     close_callback = nil,
     title_hold_callback = nil, -- function() for a hold on the title bar
+    select_callback = nil, -- function(text, done) after holding on words; done() clears the highlight
     link_callback = nil, -- function(uri) for taps on links in the HTML
     resource_dir = nil, -- folder that <img src="name"> in the HTML is relative to
     covers_fullscreen = true,
@@ -111,6 +113,7 @@ function ThreadView:init()
         height = html_height,
         dialog = self,
         html_resource_directory = self.resource_dir,
+        highlight_text_selection = self.select_callback ~= nil,
         html_link_tapped_callback = self.link_callback and function(link)
             if type(link) == "table" and type(link.uri) == "string" then self.link_callback(link.uri) end
         end or nil,
@@ -160,12 +163,30 @@ function ThreadView:init()
     if Device:hasKeys() then
         self.key_events = { Close = { { Device.input.group.Back } } }
     end
+    self.ges_events = {}
     if self.title_hold_callback then
-        self.ges_events = {
-            -- The title bar's own buttons (close) still get their taps and holds first.
-            HoldTitle = { GestureRange:new{ ges = "hold", range = function() return self.titlebar.dimen end } },
+        -- The title bar's own buttons (close) still get their taps and holds first.
+        self.ges_events.HoldTitle = {
+            GestureRange:new{ ges = "hold", range = function() return self.titlebar.dimen end },
         }
     end
+    if self.select_callback then self:hookSelection() end
+end
+
+--- Hold on a word and drag to select; the HTML box draws the highlight and hands back the
+--- words (handled there: these events reach it on their way down).
+function ThreadView:hookSelection()
+    local box = self.html_widget.htmlbox_widget
+    local function range() return box.dimen end
+    local pan_rate = G_reader_settings:readSetting("hold_pan_rate") or (Screen.low_pan_rate and 5.0 or 30.0)
+    self.ges_events.HoldStartText = { GestureRange:new{ ges = "hold", range = range } }
+    self.ges_events.HoldPanText = { GestureRange:new{ ges = "hold_pan", range = range, rate = pan_rate } }
+    self.ges_events.HoldReleaseText = {
+        GestureRange:new{ ges = "hold_release", range = range },
+        args = function(text)
+            self.select_callback(text, function() box:scheduleClearHighlightAndRedraw() end)
+        end,
+    }
 end
 
 --- Tell the owner after each page turn whether it reached the last page.

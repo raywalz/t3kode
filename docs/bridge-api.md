@@ -310,6 +310,33 @@ plus a `kind: "submit"` Done button with `enabled: false` until something is tic
 Ticking is handled by the bridge alone, so it answers instantly. Typed text on such
 a question is added to whatever is ticked.
 
+### `POST /v1/threads/<id>/cite`
+
+```jsonc
+{"text": "The cookie now gets its expiry from the server clock"}
+```
+
+Words selected in the thread view, quoted as the app's **Cite** quotes a selection.
+The bridge finds the agent's reply they came from (the newest one, if several have them;
+spacing, punctuation and list numbers don't need to match) and returns:
+
+```json
+{"quote": "The cookie now gets its expiry from the server clock", "cite": "t3-citation://v1/..."}
+```
+
+`quote` is the reply's own text there. Send quotes with a reply, each with an optional
+comment about it, plus an optional message about anything else:
+
+```jsonc
+{"quotes": [{"cite": "t3-citation://v1/...", "comment": "Why the server's?"},
+            {"cite": "t3-citation://v1/..."}],
+ "text": "Also, unrelated: ship it", "client_msg_id": "..."}
+```
+
+The message goes to T3 as the app's composer sends it: the quotes first, each comment in
+its quote's link (T3's citation comment, shown with the quote), then `text`. The quotes
+alone are a reply. 400 from `/cite` when the words aren't from one of the agent's replies.
+
 ### `POST /v1/threads/<id>/queue`
 
 ```jsonc

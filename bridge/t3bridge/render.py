@@ -438,6 +438,110 @@ def user_message(text: str) -> tuple[str, str]:
     return "\n\n".join(plain), "".join(out)
 
 
+# Citing a reply from the device: you select words in the thread view, and the bridge
+# finds the reply they came from and builds the same citation link as the app's Cite
+# (packages/shared/src/assistantCitations.ts). Offsets count UTF-16 units of the reply's
+# rendered text with whitespace runs squeezed to one space, as the app's do.
+CITE_CONTEXT = 32  # ASSISTANT_CITATION_CONTEXT_LENGTH
+CITE_MAX = 8000  # ASSISTANT_CITATION_MAX_TEXT_LENGTH
+_BLOCK_TAG = re.compile(r"</?(?:p|li|ul|ol|h\d|pre|blockquote|table|tr|th|td|hr|div)\b[^>]*>|<br\s*/?>", re.I)
+_TAG = re.compile(r"<[^>]+>")
+# What MuPDF draws for list items but isn't in the text: bullets and item numbers.
+_MARKER = re.compile(r"^(?:\d+[.)]|[•◦▪‣·\-])$")
+def _symbol(c: str) -> bool:
+    return not c.isalnum() and not c.isspace()
+
+
+def _symbols_at(s: str, end: bool) -> int:
+    """How many symbols `s` starts (or, with `end`, ends) with."""
+    n = 0
+    for c in (reversed(s) if end else s):
+        if not _symbol(c):
+            break
+        n += 1
+    return n
+
+
+def rendered_text(md: str) -> str:
+    """A reply's text as the app reads it from the page: text only, a newline between blocks."""
+    out = _TAG.sub("", _BLOCK_TAG.sub("\n", to_html(md)))
+    return re.sub(r"\n\s*\n+", "\n", html.unescape(out)).strip()
+
+
+def _u16(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
+
+def _clip_u16(s: str, limit: int, keep_end: bool) -> str:
+    while _u16(s) > limit:
+        s = s[1:] if keep_end else s[:-1]
+    return s
+
+
+def find_quote(text: str, selected: str) -> tuple[int, int] | None:
+    """Where the words you selected are in `text` (code point offsets), or None. Spacing,
+    punctuation and case are ignored, since MuPDF hands back words joined by spaces."""
+    pos = [i for i, c in enumerate(text) if c.isalnum()]
+    hay = "".join(text[i] for i in pos).lower()
+    words = selected.split()
+    for attempt in (words, [w for w in words if not _MARKER.match(w)]):
+        needle = "".join(c for c in "".join(attempt) if c.isalnum()).lower()
+        if not needle:
+            continue
+        at = hay.rfind(needle)
+        if at < 0:
+            continue
+        start, end = pos[at], pos[at + len(needle) - 1] + 1
+        # Take in symbols the selection starts or ends with ("(this)", "done.", "2 →"),
+        # across the spaces between, as long as the reply has them there too.
+        joined = "".join(attempt)
+        lead, trail = _symbols_at(joined, False), _symbols_at(joined, True)
+        i = start
+        while lead and i > 0 and (text[i - 1].isspace() or _symbol(text[i - 1])):
+            i -= 1
+            if not text[i].isspace():
+                start, lead = i, lead - 1
+        i = end
+        while trail and i < len(text) and (text[i].isspace() or _symbol(text[i])):
+            i += 1
+            if not text[i - 1].isspace():
+                end, trail = i, trail - 1
+        return start, end
+    return None
+
+
+def citation_selector(text: str, start: int, end: int) -> dict:
+    """Port of createAssistantTextSelector (apps/web/src/lib/assistantTextSelection.ts)."""
+    squeeze = lambda s: re.sub(r"\s+", " ", s)  # noqa: E731
+    normalized = squeeze(text)
+    a = _u16(squeeze(text[:start]))
+    if start > 0 and text[start - 1].isspace() and text[start].isspace():
+        a -= 1
+    b = _u16(squeeze(text[:end]))
+    units = normalized.encode("utf-16-le")
+    before = units[: a * 2].decode("utf-16-le", "ignore")
+    after = units[b * 2:].decode("utf-16-le", "ignore")
+    return {"text": text[start:end], "start": a, "end": b,
+            "prefix": _clip_u16(before[-CITE_CONTEXT:], CITE_CONTEXT, True),
+            "suffix": _clip_u16(after[:CITE_CONTEXT], CITE_CONTEXT, False)}
+
+
+def citation_href(environment_id: str, thread_id: str, message_id: str, sel: dict,
+                  comment: str | None = None) -> str:
+    """formatAssistantCitationHref."""
+    path = "/".join(urllib.parse.quote(p, safe="") for p in (environment_id, thread_id, message_id))
+    query = {"text": sel["text"], "start": str(sel["start"]), "end": str(sel["end"]),
+             "prefix": sel["prefix"], "suffix": sel["suffix"]}
+    if comment is not None:
+        query["comment"] = comment
+    return f"t3-citation://v1/{path}?{urllib.parse.urlencode(query)}"
+
+
+def citation_link(href: str) -> str:
+    """serializeAssistantCitation: the app only recognizes this exact label."""
+    return f"[Assistant quote]({href})"
+
+
 _KEEP_WHEN_FOLDED = {"user_message", "notification", "user_input_request", "proposed_plan"}
 
 
