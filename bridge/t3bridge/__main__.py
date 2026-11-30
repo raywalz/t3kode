@@ -1,5 +1,6 @@
 """Run the bridge: python3 -m t3bridge [--env PATH]  (from the bridge/ directory)
 
+Or set everything up, step by step: python3 -m t3bridge setup (see setup.py)
 Or install the plugin onto an e-reader: python3 -m t3bridge install-plugin <drive> (see install.py)
 Or go back to the version before the last update: python3 -m t3bridge rollback
 """
@@ -24,6 +25,9 @@ from .update import REPO, Updater, UpdateError, rollback
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["setup"]:
+        from .setup import main as setup_main
+        raise SystemExit(setup_main(sys.argv[2:]))
     if sys.argv[1:2] == ["install-plugin"]:
         from .install import main as install_main
         raise SystemExit(install_main(sys.argv[2:]))
@@ -33,7 +37,7 @@ def main() -> None:
         except UpdateError as e:
             raise SystemExit(f"rollback: {e}")
         return
-    ap = argparse.ArgumentParser(prog="t3bridge", epilog="Also: t3bridge install-plugin --help")
+    ap = argparse.ArgumentParser(prog="t3bridge", epilog="Also: t3bridge setup --help, t3bridge install-plugin --help")
     ap.add_argument("--env", type=Path, default=Path(__file__).resolve().parents[2] / ".env",
                     help="dotenv file to read (default: .env at the repo root)")
     ap.add_argument("-v", "--verbose", action="store_true")
