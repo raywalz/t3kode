@@ -13,17 +13,7 @@ one of a few suggested replies, or tap Continue / Summarize / Stop. The on-scree
 keyboard is there for everything else.
 
 <p>
-<img src="docs/screenshots/thread-list.png" width="48%" alt="Thread list grouped by project, with needs-you, working and done states">
-<img src="docs/screenshots/thread-view.png" width="48%" alt="A finished thread: the work folded into one row, and the reply with a table and code">
-</p>
-<p>
-<img src="docs/screenshots/reply.png" width="48%" alt="The Reply menu: Continue, Summarize, three suggested replies, and Type…">
-<img src="docs/screenshots/approval.png" width="48%" alt="A thread waiting for approval, with Allow, Allow for session and Decline buttons">
-</p>
-<p>
-<img src="docs/screenshots/preview-web.png" width="32%" alt="Preview showing a thread's browser tab: a draft blog post in grayscale, with Refresh, Rotate and Close">
-<img src="docs/screenshots/preview-ios.png" width="32%" alt="Preview showing a thread's iOS Simulator: an app's settings screen in grayscale">
-<img src="docs/screenshots/preview-android.png" width="32%" alt="Preview showing a thread's Android Emulator: the same settings screen in Android's style">
+<img src="docs/demo.gif" width="48%" alt="Opening a thread, sending a suggested reply with one tap, approving a file change, and previewing the thread's iOS Simulator">
 </p>
 
 Status: experimental, but in daily use on a Kobo Clara BW. Tested with T3 Code 0.1.11. The
@@ -334,9 +324,9 @@ Updating from 0.1.0, which can't update itself yet, is by hand once.
 cd bridge && python3 -m t3bridge --demo
 ```
 
-This serves made-up projects and threads (the ones in the screenshots), with canned
-replies, so you can try the plugin before setting up T3. Point the plugin at it with
-an empty token, or set `BRIDGE_TOKEN`.
+This serves made-up projects and threads (the ones in the recording at the top), with
+canned replies, so you can try the plugin before setting up T3. Point the plugin at it
+with an empty token, or set `BRIDGE_TOKEN`.
 
 ## Development
 
