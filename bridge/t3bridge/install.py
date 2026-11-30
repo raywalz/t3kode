@@ -46,6 +46,8 @@ def bridge_url(env: dict[str, str]) -> str:
         local_only = ip.is_loopback or ip.is_unspecified
     except ValueError:
         local_only = host == "localhost"
+    if local_only and env.get("BRIDGE_PUBLIC_URL"):
+        return env["BRIDGE_PUBLIC_URL"]
     if local_only:
         raise InstallError(
             f"BRIDGE_HOST={host} isn't an address the e-reader can reach. Pass --url with one "
@@ -101,7 +103,7 @@ def main(argv: list[str]) -> int:
                     help="the e-reader's drive (e.g. /media/$USER/KOBOeReader, /Volumes/KOBOeReader) "
                          "or its KOReader folder")
     ap.add_argument("--url", help="bridge address for the e-reader (default: from BRIDGE_HOST and "
-                                  "BRIDGE_PORT); use this for a tunnel's https:// address")
+                                  "BRIDGE_PORT, or BRIDGE_PUBLIC_URL); use this for a tunnel's https:// address")
     ap.add_argument("--env", type=Path, default=REPO / ".env",
                     help="dotenv file to read (default: .env at the repo root)")
     args = ap.parse_args(argv)

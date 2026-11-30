@@ -102,10 +102,39 @@ e-reader (KOReader + t3.koplugin)  ──HTTP/JSON──▶  bridge  ──T3's 
 
 ## Setup
 
+You need T3 Code running on a computer (Linux or a Mac) with Python 3.12, and an
+e-reader with [KOReader](https://github.com/koreader/koreader/wiki)
+installed. Then, on the computer running T3:
+
+```sh
+git clone https://github.com/raywalz/t3kode && cd t3kode/bridge
+python3 -m t3bridge setup
+```
+
+It asks a couple of questions and does the rest:
+
+- signs the bridge in to T3 with a token that renews itself,
+- makes a token for the e-reader,
+- asks how the e-reader reaches the computer: Tailscale, home Wi-Fi, or a tunnel
+  (the options are explained [below](#2-let-the-e-reader-reach-the-bridge)),
+- writes `.env`, and installs the bridge as a service that starts with the computer
+  (systemd on Linux, launchd on a Mac),
+- checks the bridge answers, and installs the plugin onto the e-reader over USB,
+  set up with the bridge's address and token, so there's nothing to type on the e-reader.
+
+Run it again whenever you like (to switch from Wi-Fi to Tailscale, say). It keeps
+what still works. `--no-service` leaves the service alone, and `--no-plugin` skips
+the e-reader. Suggested replies and voice replies are optional extras, added to `.env`
+afterwards: see `.env.example` and [Voice replies](#voice-replies-optional).
+
+The setup command is new, and so far it's been tested on Linux only.
+
+### Setup by hand
+
 Three parts: run the bridge next to T3, let the e-reader reach it, and install the
 plugin. You don't need SSH access to the e-reader; a USB cable is enough.
 
-### 1. Run the bridge
+#### 1. Run the bridge
 
 Needs Python 3.12 and a T3 Code server on the same machine. There are no dependencies.
 
@@ -136,7 +165,7 @@ curl -H "authorization: Bearer $BRIDGE_TOKEN" http://<bridge host>:8787/v1/threa
 To keep it running, install it as a systemd user service. The steps are at the top of
 [contrib/t3-bridge.service](contrib/t3-bridge.service).
 
-### 2. Let the e-reader reach the bridge
+#### 2. Let the e-reader reach the bridge
 
 Pick one.
 
@@ -173,7 +202,7 @@ public CA and a device clock that's about right.
 > on a token when it listens beyond loopback, and it can't tell that a tunnel is in front
 > of it. Prefer the first two options if they work for you.
 
-### 3. Install the plugin
+#### 3. Install the plugin
 
 Connect the e-reader over USB and run:
 

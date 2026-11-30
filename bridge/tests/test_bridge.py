@@ -2445,6 +2445,128 @@ class InstallPluginTest(unittest.TestCase):
 
 
 
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.env = self.root / ".env"
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_write_env_keeps_other_lines_and_fills_commented_examples(self):
+        from t3bridge.config import load_dotenv
+        from t3bridge.setup import read_env, write_env
+        self.env.write_text("# T3 server\nT3_TOKEN=old\nSUGGEST_MODEL=small\n# T3_TOKEN_COMMAND=\"t3 ...\"\n")
+        write_env(self.env, {"T3_TOKEN": "new", "T3_TOKEN_COMMAND": "/bin/t3 auth --ttl 30d",
+                             "BRIDGE_TOKEN": "abc"})
+        text = self.env.read_text()
+        self.assertEqual(text.count("T3_TOKEN_COMMAND"), 1)
+        self.assertIn("# T3 server", text)
+        self.assertEqual(read_env(self.env), {"T3_TOKEN": "new", "SUGGEST_MODEL": "small",
+                                              "T3_TOKEN_COMMAND": "/bin/t3 auth --ttl 30d", "BRIDGE_TOKEN": "abc"})
+        self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
+        import os
+        os.environ.pop("T3_TOKEN_COMMAND", None)
+        try:
+            load_dotenv(self.env)  # the bridge reads it back the same way
+            self.assertEqual(os.environ["T3_TOKEN_COMMAND"], "/bin/t3 auth --ttl 30d")
+        finally:
+            for k in ("T3_TOKEN", "SUGGEST_MODEL", "T3_TOKEN_COMMAND", "BRIDGE_TOKEN"):
+                os.environ.pop(k, None)
+
+    def test_service_files(self):
+        import plistlib
+        from pathlib import Path
+        from t3bridge.setup import REPO, launchd_plist, systemd_unit
+        unit = systemd_unit(REPO, Path("/home/a b/.env"), python="/usr/bin/python3.12")
+        self.assertIn(f"WorkingDirectory={REPO}/bridge", unit)
+        self.assertIn("ExecStart=/usr/bin/python3.12 -m t3bridge --env /home/a b/.env", unit)
+        self.assertNotIn("@REPO@", unit)
+        self.assertNotIn("sed ", unit)  # the template's install notes are left out
+        plist = plistlib.loads(launchd_plist(REPO, Path("/Users/a/.env"), python="/opt/py",
+                                             log=Path("/tmp/l")).encode())
+        self.assertEqual(plist["ProgramArguments"], ["/opt/py", "-m", "t3bridge", "--env", "/Users/a/.env"])
+        self.assertEqual(plist["WorkingDirectory"], str(REPO / "bridge"))
+
+    def test_finds_mounted_readers(self):
+        from t3bridge.setup import mounted_readers
+        (self.root / "KOBOeReader" / ".adds" / "koreader" / "plugins").mkdir(parents=True)
+        (self.root / "Kindle" / "koreader" / "plugins").mkdir(parents=True)
+        (self.root / "USB stick").mkdir()
+        found = mounted_readers([self.root, self.root / "missing"])
+        self.assertEqual([d.name for d, _ in found], ["KOBOeReader", "Kindle"])
+        self.assertEqual(found[0][1], (self.root / "KOBOeReader" / ".adds" / "koreader").resolve())
+
+    def _setup(self, answers, tailscale="100.101.102.103"):
+        import subprocess
+        from unittest import mock
+        from t3bridge import setup
+
+        said = []
+        answers = list(answers)
+
+        def run(cmd, **kw):
+            if cmd[1:] == ["ip", "-4"]:
+                return subprocess.CompletedProcess(cmd, 0, f"{tailscale}\n" if tailscale else "", "")
+            if cmd[1:4] == ["auth", "session", "issue"]:
+                return subprocess.CompletedProcess(cmd, 0, "minted-token\n", "")
+            raise AssertionError(cmd)
+
+        s = setup.Setup(self.env, ask=lambda _q: answers.pop(0), say=said.append, run=run, system="Linux")
+        patches = [mock.patch.object(setup.shutil, "which", lambda name: f"/bin/{name}"),
+                   mock.patch.object(setup, "lan_ip", lambda: "192.168.1.20"),
+                   mock.patch.object(setup.Setup, "_works", lambda self, url, token, report=False:
+                                     token in ("minted-token", "saved-token"))]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return s, said
+
+    def test_fresh_setup_mints_a_renewing_token_and_offers_tailscale_first(self):
+        from t3bridge.setup import read_env
+        s, said = self._setup(["1"])
+        s.sign_in()
+        s.device_token()
+        url = s.address()
+        self.assertEqual(url, "http://100.101.102.103:8787")
+        from t3bridge.setup import write_env
+        write_env(self.env, s.new)
+        env = read_env(self.env)
+        self.assertEqual(env["T3_TOKEN"], "minted-token")
+        self.assertIn("--scope orchestration:operate", env["T3_TOKEN_COMMAND"])
+        self.assertTrue(env["T3_TOKEN_COMMAND"].startswith("/bin/t3 auth session issue"))
+        self.assertEqual(env["BRIDGE_HOST"], "100.101.102.103")
+        self.assertGreater(len(env["BRIDGE_TOKEN"]), 20)
+
+    def test_rerun_keeps_what_works_and_remembers_the_tunnel(self):
+        self.env.write_text("T3_TOKEN=saved-token\nBRIDGE_TOKEN=keep\nBRIDGE_HOST=192.168.1.20\n")
+        s, said = self._setup(["", "https://kode.example.com/"], tailscale=None)
+        s.sign_in()
+        s.device_token()
+        self.assertNotIn("T3_TOKEN", s.new)
+        self.assertNotIn("BRIDGE_TOKEN", s.new)
+        # Options: home Wi-Fi (current, so the default), then a tunnel. Enter keeps Wi-Fi.
+        self.assertEqual(s.address(), "http://192.168.1.20:8787")
+        s2, _ = self._setup(["2", "https://kode.example.com/"], tailscale=None)
+        self.assertEqual(s2.address(), "https://kode.example.com")
+        self.assertEqual(s2.new["BRIDGE_HOST"], "127.0.0.1")
+        from t3bridge.install import bridge_url
+        self.assertEqual(bridge_url({"BRIDGE_HOST": "127.0.0.1", **s2.new}), "https://kode.example.com")
+
+    def test_rejected_token_stops_setup(self):
+        from t3bridge.setup import SetupError
+        self.env.write_text("T3_TOKEN=expired\n")
+        s, _ = self._setup([])
+        from unittest import mock
+        with mock.patch.object(type(s), "_works", lambda self, url, token, report=False: False):
+            with self.assertRaises(SetupError):
+                s.sign_in()
+
+
+
 class UpdateTests(unittest.TestCase):
     """Release checks, self-update and rollback against real git repos in a temp folder."""
 
