@@ -22,6 +22,7 @@ import json
 import logging
 import re
 import secrets
+import subprocess
 import threading
 import time
 import urllib.error
@@ -49,6 +50,7 @@ QUIET_LIMIT = 6
 MIC_QUIET_LIMIT = 30
 KEEP_CALLS = 6 * 3600.0  # forget calls this many seconds after they started
 LIVE = ("ringing", "listening", "ending", "sending")
+DONE = ("draft", "sent", "empty", "no-answer", "failed", "cancelled", "ended")
 # All the call says before you talk; the e-reader shows the keys. It never talks over you.
 GO = "Go ahead."
 HELP = "Press 1 to send. Hang up or press pound to finish on your e-reader. Press 9 to start over."
@@ -108,6 +110,71 @@ class Twilio:
         self.post(f"Calls/{sid}.json", {"Twiml": xml})
 
 
+class Funnel:
+    """The public address, open only while a call needs it (VOICE_FUNNEL=1): the bridge
+    turns its Tailscale Funnel on just before placing a call, and off a little after the
+    last call ends (Twilio's last status report comes just after). Funnel takes effect at
+    once both ways."""
+
+    def __init__(self, https_port: int, local_port: int, run=None, linger: float = 30.0,
+                 longest: float = 3 * 3600.0):
+        self.on_cmd = ["tailscale", "funnel", "--bg", f"--https={https_port}", f"http://127.0.0.1:{local_port}"]
+        self.off_cmd = ["tailscale", "funnel", f"--https={https_port}", "off"]
+        self.run = run or (lambda cmd: subprocess.run(cmd, check=True, capture_output=True, timeout=15))
+        self.linger = linger
+        self.longest = longest  # a call that never ends (a bug) doesn't keep it open forever
+        self.lock = threading.Lock()
+        self.users: set[str] = set()
+        self.open = False
+        self.timer = None
+
+    def acquire(self, key: str) -> None:
+        """Open it for `key` (a call). Raises if Tailscale won't."""
+        with self.lock:
+            self.users.add(key)
+            if self.timer:
+                self.timer.cancel()
+                self.timer = None
+            if not self.open:
+                try:
+                    self.run(self.on_cmd)
+                except Exception:
+                    self.users.discard(key)
+                    raise
+                self.open = True
+                log.info("funnel open for a call")
+        safety = threading.Timer(self.longest, self.release, (key,))
+        safety.daemon = True
+        safety.start()
+
+    def release(self, key: str) -> None:
+        """`key` is done; close once no call needs it, after `linger` seconds."""
+        with self.lock:
+            self.users.discard(key)
+            if self.users or not self.open or self.timer:
+                return
+            self.timer = threading.Timer(self.linger, self._close)
+            self.timer.daemon = True
+            self.timer.start()
+
+    def _close(self) -> None:
+        with self.lock:
+            self.timer = None
+            if self.users or not self.open:
+                return
+            self.close_now()
+
+    def close_now(self) -> None:
+        """Close it whatever the state (at startup and shutdown)."""
+        try:
+            self.run(self.off_cmd)
+            if self.open:
+                log.info("funnel closed")
+        except Exception as e:
+            log.warning("couldn't turn the funnel off: %s", e)
+        self.open = False
+
+
 def twiml(*parts: str) -> str:
     return '<?xml version="1.0" encoding="UTF-8"?><Response>' + "".join(parts) + "</Response>"
 
@@ -126,7 +193,7 @@ class Voice:
     def __init__(self, bridge, twilio, *, my_number: str, from_number: str, public_url: str,
                  secret: str, speech_model: str = "deepgram_nova-3", language: str = "en-US",
                  openai_key: str = "", openai_model: str = "gpt-live-transcribe",
-                 transcriber: str = "", live_session=None):
+                 transcriber: str = "", live_session=None, funnel: Funnel | None = None):
         # Transcription: "twilio" (Twilio's own speech recognition, phrase by phrase) or
         # "openai" (the call's audio streamed to OpenAI live; see live.py). A device can
         # ask for either per call. The default: OpenAI when its key is set (it's faster and
@@ -135,6 +202,7 @@ class Voice:
         self.openai_model = openai_model
         self.transcriber = "openai" if openai_key and transcriber != "twilio" else "twilio"
         self.live_session = live_session  # for tests: makes a live.LiveSession-like object
+        self.funnel = funnel  # opens the public address only while a call is on
         self.bridge = bridge
         self.twilio = twilio
         self.my_number = my_number
@@ -196,6 +264,14 @@ class Voice:
             for old in [k for k, c in self.calls.items() if now - c["started"] > KEEP_CALLS]:
                 del self.calls[old]
             self.calls[cid] = call
+        if self.funnel:
+            try:
+                self.funnel.acquire(cid)
+            except Exception as e:
+                log.warning("couldn't open the funnel for a call: %s", e)
+                with self.cond:
+                    del self.calls[cid]
+                raise BridgeError(502, f"couldn't open the public address for Twilio: {e}") from None
         try:
             sid = self.twilio.call(self.my_number, self.from_number, self._hook("answer", cid),
                                    self._hook("status", cid))
@@ -203,6 +279,8 @@ class Voice:
             log.warning("couldn't place a call: %s", e)
             with self.cond:
                 del self.calls[cid]
+            if self.funnel:
+                self.funnel.release(cid)
             raise BridgeError(502, f"couldn't place the call: {e}") from None
         with self.cond:
             if call["sid"] is None:
@@ -288,6 +366,8 @@ class Voice:
         """Change a call (with self.cond held) and wake its waiters."""
         if status:
             call["status"] = status
+            if status in DONE and self.funnel:
+                self.funnel.release(call["id"])
         if error:
             call["error"] = error
         call["v"] += 1

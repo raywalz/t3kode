@@ -67,6 +67,8 @@ class Config:
     voice_openai_api_key: str = ""
     voice_openai_model: str = "gpt-live-transcribe"
     voice_transcriber: str = ""  # the default: openai when its key is set; a device can pick per call
+    # Turn VOICE_PUBLIC_URL's Tailscale Funnel on only while a call is on (Funnel only).
+    voice_funnel: bool = False
     # Dictation from a Pebble Index 01 ring (see ring.py): on when this is set. It's the
     # signing secret entered in the Pebble app; the webhook is POST /ring on VOICE_PORT.
     ring_webhook_secret: str = ""
@@ -102,6 +104,7 @@ class Config:
             voice_openai_api_key=env.get("VOICE_OPENAI_API_KEY", "").strip(),
             voice_openai_model=env.get("VOICE_OPENAI_MODEL", "") or "gpt-live-transcribe",
             voice_transcriber=env.get("VOICE_TRANSCRIBER", "").strip().lower(),
+            voice_funnel=env.get("VOICE_FUNNEL", "").strip().lower() in ("1", "true", "on", "yes"),
             ring_webhook_secret=env.get("RING_WEBHOOK_SECRET", "").strip(),
             ring_openai_model=env.get("RING_OPENAI_MODEL", "") or "gpt-transcribe",
             ring_port=int(env.get("RING_PORT", "8792")),

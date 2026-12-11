@@ -291,8 +291,11 @@ You need:
    `127.0.0.1:8791` (`VOICE_PORT`), only under `/voice/<VOICE_WEBHOOK_SECRET>/`, so
    publish just that port, not the device API. With Tailscale:
    `tailscale funnel --bg --https=443 http://127.0.0.1:8791`, then set
-   `VOICE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net`. Any tunnel or reverse proxy
-   works too.
+   `VOICE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net`. Better, set `VOICE_FUNNEL=1`
+   too (and skip that command): the bridge then turns the funnel on just before it places
+   a call and off 30 seconds after the call ends, so nothing is public between calls. Its
+   user has to be allowed to change Tailscale's settings (`sudo tailscale set
+   --operator=$USER`). Any tunnel or reverse proxy works too, left up all the time.
 4. `VOICE_WEBHOOK_SECRET`, a long random string:
    `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`. It's what keeps
    others from calling the webhooks, so keep it out of logs and screenshots.
@@ -334,11 +337,11 @@ No Twilio needed. Setting it up:
 2. The Pebble app sends the webhook from your phone, so the phone just has to reach the
    bridge's ring listener (`127.0.0.1:8792`, `RING_PORT`) over HTTPS. Nothing needs to be
    public: with the phone on your tailnet,
-   `tailscale serve --bg --https=8443 http://127.0.0.1:8792` publishes it to the tailnet
+   `tailscale serve --bg --https=8448 http://127.0.0.1:8792` publishes it to the tailnet
    only. Only `/ring` answers there.
 3. Restart the bridge. Its log says "Index ring on".
 4. In the Pebble app: **Index 01 Settings → Webhook**. For **Hold & talk**: URL
-   `https://<machine>.<tailnet>.ts.net:8443/ring`, turn on **Sign requests** with the secret
+   `https://<machine>.<tailnet>.ts.net:8448/ring`, turn on **Sign requests** with the secret
    from step 1, and **What to send: Recording** (with an OpenAI key; otherwise
    **Transcription**). Do the same for **Double click &
    hold** if you want it to send. **Send test event**: T3 KOde says "Your Index 01

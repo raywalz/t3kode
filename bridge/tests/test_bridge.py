@@ -2262,6 +2262,32 @@ class VoiceTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_funnel_opens_for_a_call_and_closes_after(self):
+        from t3bridge.voice import Funnel
+        ran = []
+        self.v.funnel = Funnel(443, 8791, run=ran.append, linger=0.05)
+        c = self.v.start(self.s1)
+        self.assertEqual(ran, [["tailscale", "funnel", "--bg", "--https=443", "http://127.0.0.1:8791"]])
+        c2 = self.v.start(self.s1)  # already open
+        self.assertEqual(len(ran), 1)
+        self.v.cancel(c["id"])  # cancelled while ringing: one call still needs it
+        time.sleep(0.15)
+        self.assertEqual(len(ran), 1)
+        self.v.cancel(c2["id"])
+        time.sleep(0.15)
+        self.assertEqual(ran[-1], ["tailscale", "funnel", "--https=443", "off"])
+
+    def test_no_call_when_the_funnel_wont_open(self):
+        from t3bridge.voice import Funnel
+
+        def fail(cmd):
+            raise OSError("no tailscale")
+        self.v.funnel = Funnel(443, 8791, run=fail)
+        with self.assertRaises(BridgeError) as e:
+            self.v.start(self.s1)
+        self.assertEqual(e.exception.status, 502)
+        self.assertEqual(self.tw.placed, [])
+
     def test_config_needs_all_voice_values(self):
         import os
         from unittest import mock

@@ -58,13 +58,18 @@ def main() -> None:
                     token_keeper=keeper, updater=updater)
     hooks = None
     if cfg.voice_enabled:
-        from .voice import Twilio, Voice
+        from .voice import Funnel, Twilio, Voice
+        funnel = None
+        if cfg.voice_funnel:
+            from urllib.parse import urlsplit
+            funnel = Funnel(urlsplit(cfg.voice_public_url).port or 443, cfg.voice_port)
+            funnel.close_now()  # closed until a call needs it
         bridge.voice = Voice(bridge, Twilio(cfg.twilio_account_sid, cfg.twilio_api_key, cfg.twilio_api_secret),
                              my_number=cfg.voice_my_number, from_number=cfg.twilio_number,
                              public_url=cfg.voice_public_url, secret=cfg.voice_webhook_secret,
                              speech_model=cfg.voice_speech_model, language=cfg.voice_language,
                              openai_key=cfg.voice_openai_api_key, openai_model=cfg.voice_openai_model,
-                             transcriber=cfg.voice_transcriber)
+                             transcriber=cfg.voice_transcriber, funnel=funnel)
     if cfg.ring_webhook_secret:
         from .ring import Ring
         bridge.ring = Ring(cfg.ring_webhook_secret, openai_key=cfg.voice_openai_api_key,
@@ -95,6 +100,8 @@ def main() -> None:
     finally:
         bridge.close()
         httpd.server_close()
+        if bridge.voice and bridge.voice.funnel:
+            bridge.voice.funnel.close_now()
         for h in (hooks, ring_hooks):
             if h:
                 h.server_close()
