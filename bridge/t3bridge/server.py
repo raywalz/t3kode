@@ -330,9 +330,7 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
             return self._voice().cancel(cid)
 
         def r_ring(self, q):
-            if bridge.ring is None:
-                raise BridgeError(404, "no Index ring is set up on this bridge")
-            return bridge.ring.wait(_int(q, "after", 0, 0), _int(q, "timeout", 0, 0, MAX_WAIT))
+            return bridge.ring(_int(q, "after", 0, 0), _int(q, "timeout", 0, 0, MAX_WAIT))
 
         def r_start(self, q):
             b = self._body()

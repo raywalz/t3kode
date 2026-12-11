@@ -2934,160 +2934,63 @@ class UpdateHttpTests(HttpTests):
 
 
 class RingTests(unittest.TestCase):
-    """Dictation from a Pebble Index 01 ring: the Pebble app's signed webhook (ring.py)."""
+    """Dictation from a Pebble Index 01 ring comes from the Index ring service (index-ring):
+    the bridge passes GET /v1/ring on to it as app t3."""
 
-    SECRET = "k" * 40
+    def test_ring_passes_on_the_ring_services_notes_as_t3(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        asked = []
 
-    def setUp(self):
-        from t3bridge.ring import Ring
-        self.now = 1_800_000_000.0
-        self.ring = Ring(self.SECRET + "  ", clock=lambda: self.now)  # the app trims the key too
-        self.n = 0
+        class Ring(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                data = json.dumps({"events": [{"n": 5, "kind": "text", "text": "hi"},
+                                              {"n": 6, "kind": "send", "steer": True}], "last": 6}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
 
-    def post(self, transcription=None, trigger="single-click-hold", test=False, delivery=None,
-             secret=None, stamp=None, audio=False, version="1"):
-        import hashlib
-        import hmac
-        from email.message import Message
-        self.n += 1
-        boundary = "b0undary"
-        parts = []
-        if audio:
-            parts.append((f'Content-Disposition: form-data; name="audio"; filename="r.m4a"\r\n'
-                          f"Content-Type: audio/mp4\r\n\r\n").encode() + b"\x00\x01binary")
-        if transcription is not None:
-            parts.append(('Content-Disposition: form-data; name="transcription"\r\n'
-                          "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode() + transcription.encode())
-        if test:
-            parts.append(b'Content-Disposition: form-data; name="test"\r\n\r\ntrue')
-        parts.append(b'Content-Disposition: form-data; name="recordedAt"\r\n\r\n1800000000000')
-        parts.append(b'Content-Disposition: form-data; name="client"\r\n\r\nring')
-        body = b"".join(b"--" + boundary.encode() + b"\r\n" + p + b"\r\n" for p in parts) \
-            + b"--" + boundary.encode() + b"--\r\n"
-        stamp = int(self.now) if stamp is None else stamp
-        delivery = delivery or f"d{self.n}"
-        trig = "test-event" if test else trigger
-        signed = f"v1\n{stamp}\n{delivery}\n{trig}\n{1 if test else 0}\n".encode() + body
-        sig = hmac.new((secret or self.SECRET).encode(), signed, hashlib.sha256).hexdigest()
-        h = Message()
-        for k, v in {"Content-Type": f"multipart/form-data; boundary={boundary}",
-                     "X-Index-Webhook-Version": version, "X-Index-Trigger": trig,
-                     "X-Index-Delivery": delivery, "X-Index-Signature": sig,
-                     "X-Index-Timestamp": str(stamp), **({"X-Index-Test": "true"} if test else {})}.items():
-            h[k] = v
-        return self.ring.receive(h, body)
+            def log_message(self, *a):
+                pass
 
-    def events(self, after=0):
-        return [(e["kind"], e.get("text")) for e in self.ring.wait(after, 0)["events"]]
-
-    def test_the_double_click_gesture_steers(self):
-        self.post("Ship it", trigger="double-click-hold")
-        self.post("Later. Send it.")
-        sends = [e for e in self.ring.wait(0, 0)["events"] if e["kind"] == "send"]
-        self.assertEqual([e.get("steer", False) for e in sends], [True, False])
-
-    def test_a_note_becomes_text(self):
-        self.assertEqual(self.post("Try the other branch first", audio=True)[0], 200)
-        self.assertEqual(self.events(), [("text", "Try the other branch first")])
-
-    def test_send_it_and_the_double_click_gesture_send(self):
-        self.post("Looks good. Send it.")
-        self.post("Ship it", trigger="double-click-hold")
-        self.post("send it")
-        self.post("Scratch that.")
-        self.assertEqual(self.events(), [("text", "Looks good"), ("send", None), ("text", "Ship it"),
-                                         ("send", None), ("send", None), ("clear", None)])
-
-    def test_after_skips_what_the_device_has(self):
-        self.post("one")
-        last = self.ring.wait(0, 0)["last"]
-        self.post("two")
-        got = self.ring.wait(last, 0)
-        self.assertEqual([e["text"] for e in got["events"]], ["two"])
-        self.assertGreater(got["last"], last)
-        self.assertEqual(self.ring.wait(got["last"], 0), {"events": [], "last": got["last"]})
-
-    def test_old_notes_are_dropped(self):
-        self.post("stale")
-        self.now += 601
-        self.assertEqual(self.events(), [])
-
-    def test_a_retried_delivery_counts_once(self):
-        self.assertEqual(self.post("hello", delivery="same")[0], 200)
-        self.assertEqual(self.post("hello", delivery="same"), (200, "already received"))
-        self.assertEqual(self.events(), [("text", "hello")])
-
-    def test_refuses_unsigned_forged_and_stale_requests(self):
-        self.assertEqual(self.post("x", secret="wrong" * 8)[0], 401)
-        self.assertEqual(self.post("x", stamp=int(self.now) - 400)[0], 401)
-        self.assertEqual(self.post("x", version="2")[0], 400)
-        self.assertEqual(self.post(None)[0], 422)  # recording only: nothing to type
-        self.assertEqual(self.events(), [])
-
-    def test_a_recording_is_transcribed_with_openai(self):
-        heard = []
-        self.ring.transcribe = lambda audio, name: heard.append((audio, name)) or "From OpenAI. Send it."
-        self.post("From the app", audio=True)
-        self.assertEqual(heard, [(b"\x00\x01binary", "r.m4a")])
-        self.assertEqual(self.events(), [("text", "From OpenAI"), ("send", None)])
-
-    def test_openai_failing_falls_back_to_the_app_or_asks_for_a_retry(self):
-        def fail(audio, name):
-            raise RuntimeError("down")
-        self.ring.transcribe = fail
-        self.assertEqual(self.post("From the app", audio=True)[0], 200)
-        self.assertEqual(self.events(), [("text", "From the app")])
-        self.assertEqual(self.post(None, audio=True, delivery="retry-me")[0], 502)
-        self.ring.transcribe = lambda audio, name: "Second try"
-        self.assertEqual(self.post(None, audio=True, delivery="retry-me")[0], 200)
-        self.assertEqual(self.events()[-1], ("text", "Second try"))
-
-    def test_test_event(self):
-        self.assertEqual(self.post("Test transcription", test=True)[0], 200)
-        self.assertEqual(self.events(), [("test", None)])
-
-    def test_wait_wakes_on_a_note(self):
-        threading.Timer(0.1, lambda: self.post("late")).start()
-        got = self.ring.wait(0, 5)
-        self.assertEqual([e["text"] for e in got["events"]], ["late"])
-
-    def test_webhook_listener_and_device_route(self):
-        from t3bridge.voice import serve_webhooks
-        hooks = serve_webhooks(None, "127.0.0.1", 0, ring=self.ring)
-        threading.Thread(target=hooks.serve_forever, daemon=True).start()
-        t3 = FakeT3()
-        b = Bridge(t3, None)
-        b.ring = self.ring
+        b = Bridge(FakeT3())
         b.refresh()
         httpd = serve(b, "127.0.0.1", 0, "")
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def get(path):
+            try:
+                with urllib.request.urlopen(base + path, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        ring = ThreadingHTTPServer(("127.0.0.1", 0), Ring)
+        threading.Thread(target=ring.serve_forever, daemon=True).start()
         try:
-            import hashlib
-            import hmac
-            body = b'--x\r\nContent-Disposition: form-data; name="transcription"\r\n\r\nhi there\r\n--x--\r\n'
-            stamp = str(int(self.now))
-            sig = hmac.new(self.SECRET.encode(), f"v1\n{stamp}\nd\nsingle-click-hold\n0\n".encode() + body,
-                           hashlib.sha256).hexdigest()
-            r = urllib.request.Request(f"http://127.0.0.1:{hooks.server_address[1]}/ring", data=body, method="POST",
-                                       headers={"Content-Type": "multipart/form-data; boundary=x",
-                                                "X-Index-Webhook-Version": "1", "X-Index-Timestamp": stamp,
-                                                "X-Index-Delivery": "d", "X-Index-Trigger": "single-click-hold",
-                                                "X-Index-Signature": sig})
-            with urllib.request.urlopen(r, timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-            with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/v1/ring?after=0",
-                                        timeout=5) as resp:
-                self.assertEqual([e["text"] for e in json.loads(resp.read())["events"]], ["hi there"])
+            self.assertEqual(get("/v1/ring")[0], 404)  # off
+            self.assertFalse(b.thread_list()["ring"])
+            b.ring_url = f"http://127.0.0.1:{ring.server_address[1]}"
             self.assertTrue(b.thread_list()["ring"])
-            with self.assertRaises(urllib.error.HTTPError) as e:  # Twilio's paths: off
-                urllib.request.urlopen(urllib.request.Request(
-                    f"http://127.0.0.1:{hooks.server_address[1]}/voice/x/answer", data=b"", method="POST"), timeout=5)
-            self.assertEqual(e.exception.code, 404)
+            status, body = get("/v1/ring?after=3&timeout=0")
+            self.assertEqual((status, body["last"], body["events"][1]), (200, 6, {"n": 6, "kind": "send", "steer": True}))
+            self.assertEqual(asked, ["/v1/ring?app=t3&after=3&timeout=0"])
+            ring.shutdown()
+            ring.server_close()
+            self.assertEqual(get("/v1/ring")[0], 503)  # the service is down
         finally:
-            for s in (hooks, httpd):
-                s.shutdown()
-                s.server_close()
+            httpd.shutdown()
+            httpd.server_close()
             b.close()
+
+    def test_config_reads_ring_url(self):
+        import os
+        from unittest import mock
+        from t3bridge.config import Config
+        with mock.patch.dict(os.environ, {"T3_TOKEN": "x", "RING_URL": "http://127.0.0.1:8793/"}, clear=True):
+            self.assertEqual(Config.from_env().ring_url, "http://127.0.0.1:8793")
 
 
 if __name__ == "__main__":

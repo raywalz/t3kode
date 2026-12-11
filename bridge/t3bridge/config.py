@@ -69,14 +69,9 @@ class Config:
     voice_transcriber: str = ""  # the default: openai when its key is set; a device can pick per call
     # Turn VOICE_PUBLIC_URL's Tailscale Funnel on only while a call is on (Funnel only).
     voice_funnel: bool = False
-    # Dictation from a Pebble Index 01 ring (see ring.py): on when this is set. It's the
-    # signing secret entered in the Pebble app; the webhook is POST /ring on VOICE_PORT.
-    ring_webhook_secret: str = ""
-    # With VOICE_OPENAI_API_KEY, a note sent as a recording is transcribed with this model.
-    ring_openai_model: str = "gpt-transcribe"
-    # The ring's own loopback listener, apart from Twilio's, so it can stay on the tailnet
-    # (tailscale serve) while Twilio's needs a public funnel.
-    ring_port: int = 8792
+    # The Index ring service (index-ring) on this machine, whose GET /v1/ring has
+    # dictation from a Pebble Index 01 ring. Off when empty.
+    ring_url: str = ""
 
     @property
     def voice_enabled(self) -> bool:
@@ -105,9 +100,7 @@ class Config:
             voice_openai_model=env.get("VOICE_OPENAI_MODEL", "") or "gpt-live-transcribe",
             voice_transcriber=env.get("VOICE_TRANSCRIBER", "").strip().lower(),
             voice_funnel=env.get("VOICE_FUNNEL", "").strip().lower() in ("1", "true", "on", "yes"),
-            ring_webhook_secret=env.get("RING_WEBHOOK_SECRET", "").strip(),
-            ring_openai_model=env.get("RING_OPENAI_MODEL", "") or "gpt-transcribe",
-            ring_port=int(env.get("RING_PORT", "8792")),
+            ring_url=env.get("RING_URL", "").strip().rstrip("/"),
             **{field: env.get(name, "").strip() for name, field in VOICE_REQUIRED.items()},
         )
         if not cfg.device_token and not cfg.listens_on_loopback_only:
@@ -115,8 +108,6 @@ class Config:
                 f"BRIDGE_HOST={cfg.host} is reachable from other machines; set BRIDGE_TOKEN too."
             )
         cfg.check_voice()
-        if cfg.ring_webhook_secret and len(cfg.ring_webhook_secret) < 32:
-            raise SystemExit("RING_WEBHOOK_SECRET is too short; see .env.example for how to make one.")
         return cfg
 
     def check_voice(self) -> None:

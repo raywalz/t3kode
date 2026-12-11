@@ -624,15 +624,11 @@ class Voice:
             self._set(call, "failed", error=f"the call {result}")
 
 
-def serve_webhooks(voice: Voice | None, host: str, port: int, ring=None) -> ThreadingHTTPServer:
-    """Twilio's webhooks: POST /voice/<secret>/<answer|gather|status>?id=<call>. And the
-    Pebble app's, for an Index 01 ring (ring.Ring): POST /ring, signed."""
+def serve_webhooks(voice: Voice, host: str, port: int) -> ThreadingHTTPServer:
+    """Twilio's webhooks: POST /voice/<secret>/<answer|gather|status>?id=<call>."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if voice is None:
-                self.send_error(404)
-                return
             # Twilio's media stream (OpenAI transcription): a WebSocket on /voice/<secret>/stream.
             from .ws import server_handshake
             parts = urllib.parse.urlsplit(self.path).path.strip("/").split("/")
@@ -648,12 +644,9 @@ def serve_webhooks(voice: Voice | None, host: str, port: int, ring=None) -> Thre
 
         def do_POST(self):
             url = urllib.parse.urlsplit(self.path)
-            if url.path.rstrip("/") == "/ring" and ring is not None:
-                return self.ring()
             parts = url.path.strip("/").split("/")
             body = None
-            if (voice is not None and len(parts) == 3 and parts[0] == "voice"
-                    and secrets.compare_digest(parts[1], voice.secret)):
+            if len(parts) == 3 and parts[0] == "voice" and secrets.compare_digest(parts[1], voice.secret):
                 n = min(int(self.headers.get("content-length") or 0), 64 * 1024)
                 form = dict(urllib.parse.parse_qsl(self.rfile.read(n).decode(errors="replace")))
                 cid = dict(urllib.parse.parse_qsl(url.query)).get("id", "")
@@ -672,29 +665,7 @@ def serve_webhooks(voice: Voice | None, host: str, port: int, ring=None) -> Thre
             self.end_headers()
             self.wfile.write(data)
 
-        def ring(self):
-            from .ring import MAX_BODY
-            n = int(self.headers.get("content-length") or 0)
-            if n > MAX_BODY:
-                status, message = 413, "too large"
-            else:
-                try:
-                    status, message = ring.receive(self.headers, self.rfile.read(n))
-                except Exception:
-                    log.exception("ring webhook failed")
-                    status, message = 500, "the bridge failed"
-            if status >= 400:
-                log.warning("ring webhook refused: %s", message)
-            data = (message + "\n").encode()
-            self.send_response(status)
-            self.send_header("content-type", "text/plain; charset=utf-8")
-            self.send_header("content-length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
         def log_message(self, fmt, *args):  # the path holds the secret: log only the action
-            if self.path.startswith("/ring"):
-                return  # ring() logs what matters
             parts = self.path.split("?")[0].strip("/").split("/")
             log.info("twilio %s -> %s", parts[2] if len(parts) == 3 else "?",
                      args[1] if len(args) > 1 else "")

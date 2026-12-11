@@ -313,11 +313,7 @@ call, and 2.5¢ for each stretch of speech recognized with the default model (as
 ## Pebble Index 01 ring (optional)
 
 A [Pebble Index 01](https://repebble.com/index) can stand in for the phone call: hold
-the ring's button, say a reply, let go. The Pebble app on your phone transcribes it and
-sends the recording to the bridge through its webhook. With `VOICE_OPENAI_API_KEY` set,
-OpenAI's `gpt-transcribe` turns it into text (about ¼¢ a minute; `RING_OPENAI_MODEL`
-picks another model); otherwise the bridge uses the Pebble app's own transcription. T3
-KOde puts it where a call's words go:
+the ring's button, say a reply, let go. T3 KOde puts it where a call's words go:
 
 - with a text box open (a reply, or a new thread), into the box;
 - with a thread open, into a draft under it. The row under the thread shows
@@ -326,29 +322,22 @@ KOde puts it where a call's words go:
 
 To send, end the note with "**send it**" (while the agent works, it waits for the turn
 to end, like Queue), or use the ring's other gesture, **double-click and hold**, which
-sends what you say with it at once, steering the running turn (like Steer). "Scratch that" on its
-own clears the draft. Notes reach T3 KOde while it's open (it checks every few seconds);
-ones from the last ten minutes are waiting when you open it.
+sends what you say with it at once, steering the running turn (like Steer). "Scratch
+that" on its own clears the draft. Notes reach T3 KOde while it's open (it checks every
+few seconds); ones from the last ten minutes are waiting when you open it.
 
-No Twilio needed. Setting it up:
+The ring's notes come through **index-ring**, a small service on the same machine that
+takes the Pebble app's webhook (signed, from your phone over your tailnet; nothing is
+public), transcribes the recordings with OpenAI, and hands each note to the app that's
+open: T3 KOde, or another one that uses the ring, such as KO Beeper. Set it up as its
+README says, then point the bridge at its device API in `.env`:
 
-1. Make a signing secret: `python3 -c 'import secrets; print(secrets.token_hex(32))'`
-   (hex is easy to type on a phone), and set it as `RING_WEBHOOK_SECRET` in `.env`.
-2. The Pebble app sends the webhook from your phone, so the phone just has to reach the
-   bridge's ring listener (`127.0.0.1:8792`, `RING_PORT`) over HTTPS. Nothing needs to be
-   public: with the phone on your tailnet,
-   `tailscale serve --bg --https=8448 http://127.0.0.1:8792` publishes it to the tailnet
-   only. Only `/ring` answers there.
-3. Restart the bridge. Its log says "Index ring on".
-4. In the Pebble app: **Index 01 Settings → Webhook**. For **Hold & talk**: URL
-   `https://<machine>.<tailnet>.ts.net:8448/ring`, turn on **Sign requests** with the secret
-   from step 1, and **What to send: Recording** (with an OpenAI key; otherwise
-   **Transcription**). Do the same for **Double click &
-   hold** if you want it to send. **Send test event**: T3 KOde says "Your Index 01
-   reached T3 KOde" (with it open).
+```sh
+RING_URL=http://127.0.0.1:8793
+```
 
-Requests that aren't signed with the secret, or whose timestamp is more than five
-minutes off, are refused.
+Restart the bridge; its log says "Index ring on". With T3 KOde open, the Pebble app's
+**Send test event** shows "Your Index 01 reached T3 KOde."
 
 ## Updating
 
