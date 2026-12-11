@@ -114,7 +114,8 @@ Same body as the list, plus `"changed": true|false`.
 `call`: whether `POST /v1/projects/<id>/call` works (voice replies are set up). The
 thread list (`GET /v1/threads`) has the same `call` field, and `transcribers`: which
 transcription calls can use (`["twilio"]`, or `["twilio", "openai"]`), and `transcriber`:
-the one a call gets when the device doesn't say (`openai` when it's set up).
+the one a call gets when the device doesn't say (`openai` when it's set up). The list also has
+`ring`: whether `GET /v1/ring` has dictation from a Pebble Index 01.
 
 ### `GET /v1/models?thread=<id>` or `?project=<id>`
 
@@ -502,6 +503,29 @@ Hang up a call that's still going, the same as hanging up the phone: what was sa
 kept. Returns the call as `ending` while Twilio delivers the last words (a second or two;
 keep waiting on it), which then turns `draft` (or `empty`). A call not answered yet is
 `cancelled` at once.
+
+### `GET /v1/ring?after=<n>&timeout=0`
+
+Dictation from a Pebble Index 01 ring (404 unless `RING_WEBHOOK_SECRET` is set; the
+thread list's `"ring": true` says it is). Each note the Pebble app sends becomes events
+like a microphone call's:
+
+```json
+{"events": [{"n": 1765400000123, "kind": "text", "text": "Looks good"}, {"n": 1765400000124, "kind": "send"}],
+ "last": 1765400000124}
+```
+
+`text`, `send` and `clear` mean what they do for the microphone. `send` follows a note
+ending in "send it" or one made with the ring's double-click and hold; `clear`, a note
+that's just "scratch that". `test`: the Pebble app's Send test event. Events are numbered
+by the time they arrived in milliseconds, so `after` (pass the last `last`) still holds
+after a bridge restart; only the last ten minutes' are kept. `timeout` (seconds, default 0)
+waits for one.
+
+The Pebble app's side is `POST /ring` on the webhook listener (`VOICE_PORT`), in the
+app's webhook format version 1 (multipart, `transcription` field), signed with
+`RING_WEBHOOK_SECRET`. Unsigned, stale (over five minutes) and forged requests get 401;
+a delivery seen before gets 200 and is dropped.
 
 ### `GET /v1/prs?scope=mine|all`
 

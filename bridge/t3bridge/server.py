@@ -72,6 +72,7 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
         ("POST", re.compile(r"^/v1/mic$"), "mic"),
         ("GET", re.compile(r"^/v1/calls/(\w+)/wait$"), "call_wait"),
         ("POST", re.compile(r"^/v1/calls/(\w+)/cancel$"), "call_cancel"),
+        ("GET", re.compile(r"^/v1/ring$"), "ring"),
         ("GET", re.compile(r"^/v1/prs$"), "prs"),
         ("GET", re.compile(r"^/v1/prs/detail$"), "pr_detail"),
         ("GET", re.compile(r"^/v1/usage$"), "usage"),
@@ -327,6 +328,11 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
 
         def r_call_cancel(self, q, cid):
             return self._voice().cancel(cid)
+
+        def r_ring(self, q):
+            if bridge.ring is None:
+                raise BridgeError(404, "no Index ring is set up on this bridge")
+            return bridge.ring.wait(_int(q, "after", 0, 0), _int(q, "timeout", 0, 0, MAX_WAIT))
 
         def r_start(self, q):
             b = self._body()

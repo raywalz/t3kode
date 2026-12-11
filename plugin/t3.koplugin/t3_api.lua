@@ -334,6 +334,14 @@ function Api:mic(transcriber)
     return self:request("POST", "/v1/mic", nil, { transcriber = transcriber })
 end
 
+--- Dictation from a Pebble Index 01 ring (no waiting): {events, last}. Events are
+--- numbered as a microphone call's are ("text", "send", "clear", and "test" for the
+--- Pebble app's Send test event); pass `last` back as `after` next time.
+function Api:ring(after)
+    return self:request("GET", "/v1/ring", { after = string.format("%d", after or 0), timeout = 0 },
+        nil, { 4, 8 })
+end
+
 function Api:callCancel(call_id)
     return self:request("POST", "/v1/calls/" .. call_id .. "/cancel", nil, {})
 end

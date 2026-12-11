@@ -67,6 +67,9 @@ class Config:
     voice_openai_api_key: str = ""
     voice_openai_model: str = "gpt-live-transcribe"
     voice_transcriber: str = ""  # the default: openai when its key is set; a device can pick per call
+    # Dictation from a Pebble Index 01 ring (see ring.py): on when this is set. It's the
+    # signing secret entered in the Pebble app; the webhook is POST /ring on VOICE_PORT.
+    ring_webhook_secret: str = ""
 
     @property
     def voice_enabled(self) -> bool:
@@ -94,6 +97,7 @@ class Config:
             voice_openai_api_key=env.get("VOICE_OPENAI_API_KEY", "").strip(),
             voice_openai_model=env.get("VOICE_OPENAI_MODEL", "") or "gpt-live-transcribe",
             voice_transcriber=env.get("VOICE_TRANSCRIBER", "").strip().lower(),
+            ring_webhook_secret=env.get("RING_WEBHOOK_SECRET", "").strip(),
             **{field: env.get(name, "").strip() for name, field in VOICE_REQUIRED.items()},
         )
         if not cfg.device_token and not cfg.listens_on_loopback_only:
@@ -101,6 +105,8 @@ class Config:
                 f"BRIDGE_HOST={cfg.host} is reachable from other machines; set BRIDGE_TOKEN too."
             )
         cfg.check_voice()
+        if cfg.ring_webhook_secret and len(cfg.ring_webhook_secret) < 32:
+            raise SystemExit("RING_WEBHOOK_SECRET is too short; see .env.example for how to make one.")
         return cfg
 
     def check_voice(self) -> None:

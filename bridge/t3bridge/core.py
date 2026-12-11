@@ -228,6 +228,7 @@ class Bridge:
         self.client = client
         self.updater = updater  # update.Updater: release checks and self-updates
         self.voice = None  # voice.Voice when voice replies are on
+        self.ring = None  # ring.Ring when a Pebble Index 01 ring is set up
         self.token_keeper = token_keeper
         self.images = images or Images(client)
         self.poll_fast = poll_fast
@@ -545,7 +546,8 @@ class Bridge:
         body = {"v": self.list_v, "projects": out, "call": self.voice is not None,
                 # Which transcription the calls can use: twilio, and openai if it's set up.
                 "transcribers": self.voice.transcribers if self.voice else [],
-                "transcriber": self.voice.transcriber if self.voice else None}  # the default
+                "transcriber": self.voice.transcriber if self.voice else None,  # the default
+                "ring": self.ring is not None}  # GET /v1/ring has dictation from an Index 01
         notice = self.token_keeper.notice() if self.token_keeper else None
         if notice:
             body["notice"] = notice
