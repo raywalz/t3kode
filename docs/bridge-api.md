@@ -516,7 +516,8 @@ like a microphone call's:
 ```
 
 `text`, `send` and `clear` mean what they do for the microphone. `send` follows a note
-ending in "send it" or one made with the ring's double-click and hold; `clear`, a note
+ending in "send it", or, with `"steer": true` (send into the running turn), one made with
+the ring's double-click and hold; `clear`, a note
 that's just "scratch that". `test`: the Pebble app's Send test event. Events are numbered
 by the time they arrived in milliseconds, so `after` (pass the last `last`) still holds
 after a bridge restart; only the last ten minutes' are kept. `timeout` (seconds, default 0)

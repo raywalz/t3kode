@@ -2954,6 +2954,12 @@ class RingTests(unittest.TestCase):
     def events(self, after=0):
         return [(e["kind"], e.get("text")) for e in self.ring.wait(after, 0)["events"]]
 
+    def test_the_double_click_gesture_steers(self):
+        self.post("Ship it", trigger="double-click-hold")
+        self.post("Later. Send it.")
+        sends = [e for e in self.ring.wait(0, 0)["events"] if e["kind"] == "send"]
+        self.assertEqual([e.get("steer", False) for e in sends], [True, False])
+
     def test_a_note_becomes_text(self):
         self.assertEqual(self.post("Try the other branch first", audio=True)[0], 200)
         self.assertEqual(self.events(), [("text", "Try the other branch first")])

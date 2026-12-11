@@ -2623,9 +2623,10 @@ function T3:micText(text)
 end
 
 --- 1 on the phone, "send it", or the row's Send: send the open box, or else the draft
---- of the thread on screen.
-function T3:micSend()
-    if self.compose_send then return self.compose_send() end
+--- of the thread on screen. `steer` (the ring's double-click and hold): while the agent
+--- works, into the running turn rather than queued for after it.
+function T3:micSend(steer)
+    if self.compose_send then return self.compose_send(steer) end
     local said = self:dictated()
     local view = self.viewer and self.view
     local text = view and joinWords(said.pending, said.drafts[view.id])
@@ -2637,7 +2638,7 @@ function T3:micSend()
     local working = str(view.typed) ~= "answer" and str(view.state) == "working"
     local ok, result = withBusy(_("Sending…"), function()
         return self.api:reply(view.id, nil, text, self:showProgress(), self:expandList(view.id), nil,
-            working and "queue" or nil)
+            working and (steer and "steer" or "queue") or nil)
     end)
     if ok then
         self:showThread(result, { update = true, page = math.huge })
@@ -2734,7 +2735,7 @@ function T3:ringPoll()
         if e.kind == "text" and str(e.text) then
             self:micText(e.text)
         elseif e.kind == "send" then
-            self:micSend()
+            self:micSend(e.steer == true)
         elseif e.kind == "clear" then
             self:micClear()
         elseif e.kind == "test" then
@@ -2989,11 +2990,13 @@ function T3:compose(o)
     end
     self.compose_dialog = dialog
     -- What the box's main button does, for the microphone's "send" (1 or "send it").
-    self.compose_send = function()
+    -- `steer`: the box's Steer button instead, when it has one (the ring's double-click).
+    self.compose_send = function(steer)
         local text = dialog:getInputText()
         if not text:match("%S") and not o.allow_empty then return end
         dialog._t3_sent = true
         UIManager:close(dialog)
+        if steer and o.alt then return o.alt.on_send(text) end
         o.on_send(text)
     end
     self.typing = true

@@ -6,7 +6,8 @@ transcribes a recording with OpenAI (better than the app's); otherwise it uses t
 transcription. The request is (multipart/form-data, signed with HMAC-SHA256; the format is
 INDEX_WEBHOOK_API.md in github.com/coredevices/mobileapp). Each note becomes events
 like a microphone call's (voice.py): "text" for the words, and "send" when the note ends
-with "send it" or came from the ring's other gesture (double-click and hold). The device
+with "send it" (queued behind a running turn), or with "steer": true when it came from
+the ring's other gesture (double-click and hold): sent at once, into the running turn. The device
 polls GET /v1/ring for them and treats them as it treats the microphone's.
 
 The webhook lives on the same loopback listener as Twilio's (VOICE_PORT), at /ring, so
@@ -113,18 +114,21 @@ class Ring:
                 words, send = split_send(text)
                 if words:
                     self._add(now, "text", words)
-                if send or trigger == SEND_TRIGGER:
+                if trigger == SEND_TRIGGER:  # at once, into the running turn if there is one
+                    self._add(now, "send", steer=True)
+                elif send:
                     self._add(now, "send")
         log.info("ring: a note (%d words%s)", len(text.split()),
                  ", send" if trigger == SEND_TRIGGER else "")
         return 200, "ok"
 
-    def _add(self, now: float, kind: str, text: str | None = None) -> None:
+    def _add(self, now: float, kind: str, text: str | None = None, steer: bool = False) -> None:
         """With self.cond held. Events are numbered by the time in milliseconds, so a
         device's `after` still means the same after a bridge restart."""
         n = max(int(now * 1000), self.last_n + 1)
         self.last_n = n
-        self.events.append({"n": n, "kind": kind, **({"text": text} if text else {})})
+        self.events.append({"n": n, "kind": kind, **({"text": text} if text else {}),
+                            **({"steer": True} if steer else {})})
         self.events = [e for e in self.events if now * 1000 - e["n"] <= KEEP_EVENTS * 1000][-100:]
         self.cond.notify_all()
 

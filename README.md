@@ -321,8 +321,9 @@ KOde puts it where a call's words go:
   "Draft: 12 words" with **Send** and **Clear**; tap the draft to edit it in the reply box;
 - on the thread list, into the next thread or text box you open.
 
-To send, end the note with "**send it**", or use the ring's other gesture,
-**double-click and hold**, which sends whatever you say with it. "Scratch that" on its
+To send, end the note with "**send it**" (while the agent works, it waits for the turn
+to end, like Queue), or use the ring's other gesture, **double-click and hold**, which
+sends what you say with it at once, steering the running turn (like Steer). "Scratch that" on its
 own clears the draft. Notes reach T3 KOde while it's open (it checks every few seconds);
 ones from the last ten minutes are waiting when you open it.
 
