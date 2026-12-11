@@ -2992,6 +2992,24 @@ class RingTests(unittest.TestCase):
         self.assertEqual(self.post(None)[0], 422)  # recording only: nothing to type
         self.assertEqual(self.events(), [])
 
+    def test_a_recording_is_transcribed_with_openai(self):
+        heard = []
+        self.ring.transcribe = lambda audio, name: heard.append((audio, name)) or "From OpenAI. Send it."
+        self.post("From the app", audio=True)
+        self.assertEqual(heard, [(b"\x00\x01binary", "r.m4a")])
+        self.assertEqual(self.events(), [("text", "From OpenAI"), ("send", None)])
+
+    def test_openai_failing_falls_back_to_the_app_or_asks_for_a_retry(self):
+        def fail(audio, name):
+            raise RuntimeError("down")
+        self.ring.transcribe = fail
+        self.assertEqual(self.post("From the app", audio=True)[0], 200)
+        self.assertEqual(self.events(), [("text", "From the app")])
+        self.assertEqual(self.post(None, audio=True, delivery="retry-me")[0], 502)
+        self.ring.transcribe = lambda audio, name: "Second try"
+        self.assertEqual(self.post(None, audio=True, delivery="retry-me")[0], 200)
+        self.assertEqual(self.events()[-1], ("text", "Second try"))
+
     def test_test_event(self):
         self.assertEqual(self.post("Test transcription", test=True)[0], 200)
         self.assertEqual(self.events(), [("test", None)])

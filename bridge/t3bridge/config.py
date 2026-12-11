@@ -70,6 +70,8 @@ class Config:
     # Dictation from a Pebble Index 01 ring (see ring.py): on when this is set. It's the
     # signing secret entered in the Pebble app; the webhook is POST /ring on VOICE_PORT.
     ring_webhook_secret: str = ""
+    # With VOICE_OPENAI_API_KEY, a note sent as a recording is transcribed with this model.
+    ring_openai_model: str = "gpt-transcribe"
 
     @property
     def voice_enabled(self) -> bool:
@@ -98,6 +100,7 @@ class Config:
             voice_openai_model=env.get("VOICE_OPENAI_MODEL", "") or "gpt-live-transcribe",
             voice_transcriber=env.get("VOICE_TRANSCRIBER", "").strip().lower(),
             ring_webhook_secret=env.get("RING_WEBHOOK_SECRET", "").strip(),
+            ring_openai_model=env.get("RING_OPENAI_MODEL", "") or "gpt-transcribe",
             **{field: env.get(name, "").strip() for name, field in VOICE_REQUIRED.items()},
         )
         if not cfg.device_token and not cfg.listens_on_loopback_only:

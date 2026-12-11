@@ -523,7 +523,8 @@ after a bridge restart; only the last ten minutes' are kept. `timeout` (seconds,
 waits for one.
 
 The Pebble app's side is `POST /ring` on the webhook listener (`VOICE_PORT`), in the
-app's webhook format version 1 (multipart, `transcription` field), signed with
+app's webhook format version 1 (multipart: an `audio` recording, transcribed with OpenAI
+when the bridge has a key, or the app's `transcription`), signed with
 `RING_WEBHOOK_SECRET`. Unsigned, stale (over five minutes) and forged requests get 401;
 a delivery seen before gets 200 and is dropped.
 

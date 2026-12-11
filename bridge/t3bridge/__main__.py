@@ -67,7 +67,9 @@ def main() -> None:
                              transcriber=cfg.voice_transcriber)
     if cfg.ring_webhook_secret:
         from .ring import Ring
-        bridge.ring = Ring(cfg.ring_webhook_secret)
+        bridge.ring = Ring(cfg.ring_webhook_secret, openai_key=cfg.voice_openai_api_key,
+                           openai_model=cfg.ring_openai_model,
+                           language=cfg.voice_language.split("-")[0].lower())
     if bridge.voice or bridge.ring:
         from .voice import serve_webhooks
         # Loopback only: Twilio and the Pebble app reach it through a tunnel or reverse proxy.
@@ -78,7 +80,8 @@ def main() -> None:
     logging.info("listening on http://%s:%d (voice replies %s, Index ring %s)", cfg.host,
                  cfg.port,
                  f"on ({'/'.join(bridge.voice.transcribers)})" if bridge.voice else "off",
-                 f"on, POST /ring on 127.0.0.1:{cfg.voice_port}" if bridge.ring else "off")
+                 f"on ({'OpenAI' if bridge.ring.transcribe else 'the app'} transcribes), POST /ring on "
+                 f"127.0.0.1:{cfg.voice_port}" if bridge.ring else "off")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -1,7 +1,9 @@
 """Dictation from a Pebble Index 01 ring, through the Pebble app's webhook.
 
-Hold the ring's button and talk: the Pebble app on your phone transcribes the note and
-POSTs it to the bridge (multipart/form-data, signed with HMAC-SHA256; the format is
+Hold the ring's button and talk: the Pebble app on your phone POSTs the note to the
+bridge, as a recording, its own transcription, or both. With an OpenAI key, the bridge
+transcribes a recording with OpenAI (better than the app's); otherwise it uses the app's
+transcription. The request is (multipart/form-data, signed with HMAC-SHA256; the format is
 INDEX_WEBHOOK_API.md in github.com/coredevices/mobileapp). Each note becomes events
 like a microphone call's (voice.py): "text" for the words, and "send" when the note ends
 with "send it" or came from the ring's other gesture (double-click and hold). The device
@@ -18,10 +20,14 @@ import email.parser
 import email.policy
 import hashlib
 import hmac
+import json
 import logging
 import re
+import secrets
 import threading
 import time
+import urllib.error
+import urllib.request
 
 from .voice import split_send
 
@@ -32,13 +38,20 @@ SKEW = 300  # seconds a signed request's timestamp may be off
 KEEP_EVENTS = 600.0  # a note waits this long for the device to pick it up
 KEEP_DELIVERIES = 3600.0  # the app retries a failed delivery for about 10 minutes
 SEND_TRIGGER = "double-click-hold"
+TRANSCRIBE_URL = "https://api.openai.com/v1/audio/transcriptions"
 _CLEAR = re.compile(r"^\W*(scratch that|clear it|start over)\W*$", re.I)
 
 
 class Ring:
-    def __init__(self, secret: str, clock=time.time):
+    def __init__(self, secret: str, clock=time.time, openai_key: str = "",
+                 openai_model: str = "gpt-transcribe", language: str = "en", transcribe=None):
         self.key = secret.strip().encode()
         self.clock = clock
+        self.openai_key = openai_key
+        self.openai_model = openai_model
+        self.language = language
+        # transcribe(audio bytes, filename) -> text; for tests. Default: OpenAI, with a key.
+        self.transcribe = transcribe or (self._openai if openai_key else None)
         self.cond = threading.Condition()
         self.events: list[dict] = []
         self.deliveries: dict[str, float] = {}
@@ -71,7 +84,7 @@ class Ring:
                 del self.deliveries[old]
             if delivery and delivery in self.deliveries:
                 return 200, "already received"
-        fields = parse_form(headers.get("Content-Type", ""), body)
+        fields, files = parse_form(headers.get("Content-Type", ""), body)
         if test or fields.get("test") == "true":
             with self.cond:
                 self.deliveries[delivery] = now
@@ -79,9 +92,19 @@ class Ring:
             log.info("ring: test event received")
             return 200, "ok: T3 KOde got the test event"
         text = (fields.get("transcription") or "").strip()
+        audio = files.get("audio")
+        if audio and self.transcribe:
+            try:
+                text = self.transcribe(audio[1], audio[0]).strip() or text
+            except Exception as e:
+                log.warning("ring: OpenAI couldn't transcribe a note: %s", e)
+                if not text:
+                    return 502, f"couldn't transcribe it: {e}"  # 5xx: the app tries again
         if not text:
-            # 4xx: the app won't retry. Set "What to send" to Transcription (or Both).
-            return 422, "no transcription: set What to send to Transcription only or Both"
+            if audio:
+                return 200, "nothing heard"
+            # 4xx: the app won't retry.
+            return 422, "no recording or transcription to use (What to send)"
         with self.cond:
             self.deliveries[delivery] = now
             if _CLEAR.match(text):
@@ -122,17 +145,39 @@ class Ring:
             return {"events": events, "last": max([after, *(e["n"] for e in events)])}
 
 
-def parse_form(content_type: str, body: bytes) -> dict[str, str]:
-    """The text fields of a multipart/form-data body (file parts are skipped)."""
+    def _openai(self, audio: bytes, filename: str) -> str:
+        """One recording through OpenAI's transcription endpoint."""
+        boundary = secrets.token_hex(16)
+        parts = [(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode()
+                 for k, v in (("model", self.openai_model), ("language", self.language),
+                              ("response_format", "json"))]
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"'
+                      f"\r\nContent-Type: audio/mp4\r\n\r\n").encode() + audio + b"\r\n")
+        req = urllib.request.Request(TRANSCRIBE_URL, data=b"".join(parts) + f"--{boundary}--\r\n".encode(),
+                                     method="POST")
+        req.add_header("Authorization", f"Bearer {self.openai_key}")
+        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read()).get("text") or ""
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"OpenAI HTTP {e.code}: {e.read().decode(errors='replace')[:200]}") from None
+
+
+def parse_form(content_type: str, body: bytes) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
+    """A multipart/form-data body: its text fields, and its files as (filename, bytes)."""
     if not content_type.lower().startswith("multipart/form-data"):
-        return {}
+        return {}, {}
     msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
         b"Content-Type: " + content_type.encode("latin-1", "replace") + b"\r\n\r\n" + body)
-    out = {}
+    fields, files = {}, {}
     for part in msg.iter_parts() if msg.is_multipart() else ():
         name = part.get_param("name", header="content-disposition")
-        if not name or part.get_filename():
+        if not name:
             continue
         payload = part.get_payload(decode=True) or b""
-        out[name] = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-    return out
+        if part.get_filename():
+            files[name] = (part.get_filename(), payload)
+        else:
+            fields[name] = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+    return fields, files

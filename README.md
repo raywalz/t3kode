@@ -311,7 +311,10 @@ call, and 2.5¢ for each stretch of speech recognized with the default model (as
 
 A [Pebble Index 01](https://repebble.com/index) can stand in for the phone call: hold
 the ring's button, say a reply, let go. The Pebble app on your phone transcribes it and
-sends it to the bridge through its webhook, and T3 KOde puts it where a call's words go:
+sends the recording to the bridge through its webhook. With `VOICE_OPENAI_API_KEY` set,
+OpenAI's `gpt-transcribe` turns it into text (about ¼¢ a minute; `RING_OPENAI_MODEL`
+picks another model); otherwise the bridge uses the Pebble app's own transcription. T3
+KOde puts it where a call's words go:
 
 - with a text box open (a reply, or a new thread), into the box;
 - with a thread open, into a draft under it. The row under the thread shows
@@ -325,8 +328,8 @@ ones from the last ten minutes are waiting when you open it.
 
 No Twilio needed. Setting it up:
 
-1. Make a signing secret: `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`,
-   and set it as `RING_WEBHOOK_SECRET` in `.env`.
+1. Make a signing secret: `python3 -c 'import secrets; print(secrets.token_hex(32))'`
+   (hex is easy to type on a phone), and set it as `RING_WEBHOOK_SECRET` in `.env`.
 2. The Pebble app has to reach the bridge's webhook listener (`127.0.0.1:8791`,
    `VOICE_PORT`) over public HTTPS, at `/ring`. If you've set up voice replies, the same
    tunnel serves it. Otherwise, with Tailscale:
@@ -335,7 +338,8 @@ No Twilio needed. Setting it up:
 3. Restart the bridge. Its log says "Index ring on".
 4. In the Pebble app: **Index 01 Settings → Webhook**. For **Hold & talk**: URL
    `https://<machine>.<tailnet>.ts.net/ring`, turn on **Sign requests** with the secret
-   from step 1, and **What to send: Transcription only**. Do the same for **Double click &
+   from step 1, and **What to send: Recording** (with an OpenAI key; otherwise
+   **Transcription**). Do the same for **Double click &
    hold** if you want it to send. **Send test event**: T3 KOde says "Your Index 01
    reached T3 KOde" (with it open).
 
