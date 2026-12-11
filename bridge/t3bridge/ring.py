@@ -10,8 +10,8 @@ with "send it" (queued behind a running turn), or with "steer": true when it cam
 the ring's other gesture (double-click and hold): sent at once, into the running turn. The device
 polls GET /v1/ring for them and treats them as it treats the microphone's.
 
-The webhook lives on the same loopback listener as Twilio's (VOICE_PORT), at /ring, so
-the one tunnel serves both. A request counts only with a valid signature; the signing
+The webhook is POST /ring on a loopback listener of its own (RING_PORT), apart from
+Twilio's: the Pebble app sends from the phone, so it can stay on the tailnet. A request counts only with a valid signature; the signing
 secret is RING_WEBHOOK_SECRET, entered in the Pebble app as the gesture's signing secret.
 """
 

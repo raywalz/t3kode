@@ -72,6 +72,9 @@ class Config:
     ring_webhook_secret: str = ""
     # With VOICE_OPENAI_API_KEY, a note sent as a recording is transcribed with this model.
     ring_openai_model: str = "gpt-transcribe"
+    # The ring's own loopback listener, apart from Twilio's, so it can stay on the tailnet
+    # (tailscale serve) while Twilio's needs a public funnel.
+    ring_port: int = 8792
 
     @property
     def voice_enabled(self) -> bool:
@@ -101,6 +104,7 @@ class Config:
             voice_transcriber=env.get("VOICE_TRANSCRIBER", "").strip().lower(),
             ring_webhook_secret=env.get("RING_WEBHOOK_SECRET", "").strip(),
             ring_openai_model=env.get("RING_OPENAI_MODEL", "") or "gpt-transcribe",
+            ring_port=int(env.get("RING_PORT", "8792")),
             **{field: env.get(name, "").strip() for name, field in VOICE_REQUIRED.items()},
         )
         if not cfg.device_token and not cfg.listens_on_loopback_only:
