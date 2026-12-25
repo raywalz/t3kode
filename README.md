@@ -326,7 +326,8 @@ sends what you say with it at once, steering the running turn (like Steer). "Scr
 that" on its own clears the draft. Notes reach T3 KOde while it's open (it checks every
 few seconds); ones from the last ten minutes are waiting when you open it.
 
-The ring's notes come through **index-ring**, a small service on the same machine that
+The ring's notes come through
+**[index-ring](https://github.com/raywalz/index-ring)**, a small service on the same machine that
 takes the Pebble app's webhook (signed, from your phone over your tailnet; nothing is
 public), transcribes the recordings with OpenAI, and hands each note to the app that's
 open: T3 KOde, or another one that uses the ring, such as KO Beeper. Set it up as its
