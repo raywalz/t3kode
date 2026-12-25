@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,7 +16,6 @@ from datetime import date
 from t3bridge import prs, render, usage
 from t3bridge.core import Bridge, BridgeError
 from t3bridge.server import serve
-from t3bridge.suggest import parse_suggestions
 from t3bridge.t3client import T3Error, T3RpcError
 
 
@@ -27,6 +27,7 @@ def thread(tid, pid="p1", **kw):
     base = {"id": tid, "projectId": pid, "title": f"Thread {tid}", "status": "completed",
             "pendingRuntimeRequest": None, "itemCount": 0, "updatedAt": "2026-01-01T00:00:00Z",
             "lineage": {"parentThreadId": None}, "latestRunCompletedAt": "2026-01-01T00:00:00Z",
+            "latestRunId": f"run-{tid}",
             "lastVisitedAt": "2026-01-02T00:00:00Z", "modelSelection": {"instanceId": "x", "model": "m"},
             "runtimeMode": "approval-required", "createdAt": "2026-01-01T00:00:00Z"}
     base.update(kw)
@@ -40,13 +41,16 @@ class FakeT3:
         self.projections = {}
         self.projects = [{"id": "p1", "title": "Alpha"}, {"id": "p2", "title": "Beta"}]
         self.calls = []
+        self.suggestions = {}  # thread id -> (run id, text): T3's predicted next prompt
+        self.suggestion_error = None
+        self.suggestion_reads = []
 
-    settings = {"defaultRuntimeMode": "full-access",
+    settings = {"defaultRuntimeMode": "full-access", "promptSuggestionsEnabled": True,
                 "defaultModelSelection": {"instanceId": "x", "model": "default-model"},
                 "projectSettingsOverrides": {"p2": {"defaultRuntimeMode": "approval-required"}}}
 
     providers = [
-        {"instanceId": "x", "displayName": "Personal", "enabled": True, "installed": True, "status": "ready",
+        {"instanceId": "x", "driver": "claudeAgent", "displayName": "Personal", "enabled": True, "installed": True, "status": "ready",
          "models": [{"slug": "m", "name": "Model M"}, {"slug": "default-model", "name": "Default"},
                     {"slug": "old", "name": "Old", "isLegacy": True},
                     {"slug": "secret", "name": "Hidden"}]},
@@ -118,6 +122,13 @@ class FakeT3:
     def thread_bounded(self, tid):
         return {"projection": self.projections.get(tid, {})}
 
+    def prompt_suggestion(self, tid, run_id, wait):
+        self.suggestion_reads.append((tid, run_id, wait))
+        if self.suggestion_error:
+            raise T3Error(self.suggestion_error)
+        run, text = self.suggestions.get(tid, (None, None))
+        return text if run == run_id else None
+
     def _record(self, name, *args, **kw):
         self.calls.append((name, args, kw))
         return {"sequence": len(self.calls)}
@@ -163,18 +174,6 @@ class FakeT3:
         tid = f"new-{len(self.threads)}"
         self.threads[tid] = thread(tid, pid, status="running")
         return {"threadId": tid}
-
-
-class FakeSuggester:
-    def __init__(self, items=("Yes, do it", "No, stop there"), delay=0.0):
-        self.items = list(items)
-        self.delay = delay
-        self.calls = 0
-
-    def suggest(self, entries):
-        self.calls += 1
-        time.sleep(self.delay)
-        return self.items
 
 
 CONVERSATION = [
@@ -301,20 +300,17 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(render.thread_state(thread("a", status="failed")), "failed")
         self.assertTrue(render.is_unread(thread("a", lastVisitedAt=None)))
 
-    def test_parse_suggestions(self):
-        self.assertEqual(parse_suggestions('Sure:\n```json\n["A", "B", "A", 3]\n```', 3), ["A", "B"])
-        self.assertEqual(parse_suggestions("no json here", 3), [])
-
-    def test_agent_written_replies_are_split_off(self):
+    def test_trailing_replies_comment_is_stripped(self):
         text = 'Ready to ship.\n\n<!-- replies: ["Go", "Wait, run tests first"] -->\n'
-        self.assertEqual(render.split_replies(text), ("Ready to ship.", ["Go", "Wait, run tests first"]))
+        self.assertEqual(render.strip_replies(text), "Ready to ship.")
         quoted = 'Use `<!-- replies: ["a"] -->` at the end.\n\nThat is all.'
-        self.assertEqual(render.split_replies(quoted), (quoted, None))  # only a trailing one counts
-        self.assertEqual(render.split_replies('Ok?\n<!-- ["Yes", "No"] -->'), ("Ok?", ["Yes", "No"]))
-        self.assertEqual(render.split_replies("Ok?\n<!-- note to self -->")[1], None)
+        self.assertEqual(render.strip_replies(quoted), quoted)  # only a trailing one counts
+        self.assertEqual(render.strip_replies('Ok?\n<!-- ["Yes", "No"] -->'), "Ok?")
+        self.assertEqual(render.strip_replies("Ok?\n<!-- note to self -->"), "Ok?\n<!-- note to self -->")
         e = render.render_items([item(1, "assistant_message", text=text, streaming=False)])
-        self.assertEqual((e[0]["text"], e[0]["replies"]), ("Ready to ship.", ["Go", "Wait, run tests first"]))
+        self.assertEqual(e[0]["text"], "Ready to ship.")
         self.assertNotIn("replies", e[0]["html"])
+        self.assertNotIn("replies", e[0])
 
 
 class ContextTests(unittest.TestCase):
@@ -395,8 +391,8 @@ class BridgeTests(unittest.TestCase):
                                           lineage={"parentThreadId": "boss", "relationshipToParent": "subagent"})
         self.t3.threads["fork"] = thread("fork", createdBy="user",
                                          lineage={"parentThreadId": "t1", "relationshipToParent": "fork"})
-        self.sug = FakeSuggester()
-        self.b = Bridge(self.t3, self.sug)
+        self.t3.suggestions["t1"] = ("run-t1", "Yes, do it")
+        self.b = Bridge(self.t3)
         self.b.settle_delay = 0
         self.b.refresh()
         self.s1 = render.short_id("t1")
@@ -599,24 +595,26 @@ class BridgeTests(unittest.TestCase):
         older = self.b.thread_view(self.s1, before=2000001, turns=1)
         self.assertEqual(older["entries"][0]["text"], "First question")
 
-    def test_done_thread_gets_suggestions_then_shortcuts(self):
+    def test_done_thread_gets_t3_suggestion_then_shortcuts(self):
         v = self.b.thread_view(self.s1)
         labels = [r["label"] for r in v["replies"]]
-        self.assertEqual(labels, ["Yes, do it", "No, stop there", "Continue", "Summarize where we are"])
+        self.assertEqual(labels, ["Yes, do it", "Continue", "Summarize where we are"])
+        self.assertEqual(v["replies"][0]["kind"], "suggestion")
         self.assertEqual(v["typed"], "message")
+        # Finished long ago: read what T3 has rather than wait for a prediction.
+        self.assertEqual(self.t3.suggestion_reads, [("t1", "run-t1", 0.0)])
 
-    def test_agent_written_replies_replace_the_model(self):
-        self.t3.items["t1"] = list(CONVERSATION[:-1]) + [item(
-            2000002, "assistant_message", streaming=False,
-            text='Answer two\n<!-- replies: ["Go", "Not yet"] -->')]
-        self.t3.threads["t1"] = dict(self.t3.threads["t1"], itemCount=98)
-        self.b.refresh()
+    def test_suggestion_only_for_the_latest_run(self):
+        self.t3.suggestions["t1"] = ("run-older", "Old idea")
         v = self.b.thread_view(self.s1)
-        self.assertEqual([r["label"] for r in v["replies"]][:2], ["Go", "Not yet"])
-        self.assertEqual(v["entries"][-1]["text"], "Answer two")
-        self.assertEqual(self.sug.calls, 0)
-        self.b.reply(self.s1, reply_id=v["replies"][0]["id"])
-        self.assertEqual(self.t3.calls[-1][:2], ("send_message", ("t1", "Go")))
+        self.assertEqual([r["label"] for r in v["replies"]], ["Continue", "Summarize where we are"])
+        # A newer run replaces an offered suggestion, even before it's read again.
+        self.t3.suggestions["t1"] = ("run-t1", "Yes, do it")
+        self.b.suggestions.clear()
+        self.b.thread_view(self.s1)
+        self.t3.threads["t1"] = dict(self.t3.threads["t1"], latestRunId="run-new", itemCount=99)
+        self.b.refresh()
+        self.assertFalse(any(r["kind"] == "suggestion" for r in self.b.thread_view(self.s1)["replies"]))
 
     def test_working_thread_offers_stop(self):
         v = self.b.thread_view(self.s2)
@@ -630,7 +628,7 @@ class BridgeTests(unittest.TestCase):
         self.b.reply(self.s1, reply_id=sid)
         self.assertEqual(self.t3.calls[-1][:2], ("send_message", ("t1", "Yes, do it")))
         with self.assertRaises(BridgeError) as cm:
-            self.b.reply(self.s1, reply_id="s:999:0")
+            self.b.reply(self.s1, reply_id="s:nope")
         self.assertEqual(cm.exception.status, 409)
 
     def test_retry_with_same_client_msg_id_sends_once(self):
@@ -788,24 +786,112 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn("tool", [e["role"] for e in view["entries"]])
         self.assertEqual(view["live"]["now"], "Running make")
 
+    def _slow_suggestion(self):
+        """T3 still predicting: reads block until the returned event is set."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def read(tid, run_id, wait):
+            self.t3.suggestion_reads.append((tid, run_id, wait))
+            release.wait(5)
+            return "Late idea"
+        self.t3.prompt_suggestion = read
+        return release
+
+    def test_view_waits_for_a_suggestion_only_once(self):
+        from t3bridge import core
+        release = self._slow_suggestion()
+        with unittest.mock.patch.object(core, "SUGGESTION_WAIT", 0.3):
+            start = time.monotonic()
+            v = self.b.thread_view(self.s1)
+            self.assertGreaterEqual(time.monotonic() - start, 0.3)
+            self.assertEqual(v["replies"][0]["label"], "Continue")
+            start = time.monotonic()
+            self.b.thread_view(self.s1)  # opened again: that wait is over
+            self.assertLess(time.monotonic() - start, 0.25)
+        self.assertEqual(len(self.t3.suggestion_reads), 1)
+        release.set()
+        changed, later = self.b.wait_view(self.s1, v["v"], 3)  # a late one updates the view
+        self.assertTrue(changed)
+        self.assertEqual(later["replies"][0]["label"], "Late idea")
+
+    def test_view_does_not_wait_for_providers_without_suggestions(self):
+        self._slow_suggestion()
+        self.t3.threads["t1"] = dict(self.t3.threads["t1"], modelSelection={"instanceId": "y", "model": "m"})
+        self.b.refresh()
+        start = time.monotonic()
+        self.assertEqual(self.b.thread_view(self.s1)["replies"][0]["label"], "Continue")
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_no_suggestion_when_t3_has_them_off(self):
+        self.t3.settings = {**self.t3.settings, "promptSuggestionsEnabled": False}
+        self.b._config = None
+        self.assertEqual(self.b.thread_view(self.s1)["replies"][0]["label"], "Continue")
+        self.t3.settings = {k: v for k, v in self.t3.settings.items() if k != "promptSuggestionsEnabled"}
+        self.b._config = None  # an older T3, without the setting
+        self.assertEqual(self.b.thread_view(self.s1)["replies"][0]["label"], "Continue")
+        self.assertEqual(self.t3.suggestion_reads, [])
+
+    def test_no_suggestion_after_a_run_that_did_not_complete(self):
+        for status in ("failed", "interrupted", "cancelled"):
+            self.t3.threads["t1"] = dict(self.t3.threads["t1"], status=status,
+                                         latestRunStartedAt="2026-01-01T00:00:00Z")
+            self.b.refresh()
+            self.assertEqual(self.b.thread_view(self.s1)["replies"][0]["label"], "Continue")
+        self.assertEqual(self.t3.suggestion_reads, [])
+
+    def test_suggestion_survives_a_steered_message(self):
+        # Steering a queued message leaves its run cancelled, never started, and the latest.
+        done = {"id": "run-t1", "ordinal": 1, "status": "completed", "startedAt": "2026-01-01T00:00:00Z",
+                "completedAt": "2026-01-01T00:05:00Z"}
+        steered = {"id": "run-q", "ordinal": 2, "status": "cancelled", "startedAt": None,
+                   "completedAt": "2026-01-01T00:04:00Z"}
+        self.t3.projections["t1"] = {"runs": [done, steered]}
+        self.t3.threads["t1"] = dict(self.t3.threads["t1"], status="cancelled", latestRunId="run-q",
+                                     latestRunStartedAt=None, itemCount=99)
+        self.b.refresh()
+        v = self.b.thread_view(self.s1)
+        self.assertEqual(v["replies"][0]["label"], "Yes, do it")
+        self.b.reply(self.s1, reply_id=v["replies"][0]["id"])
+        self.assertEqual(self.t3.calls[-1][:2], ("send_message", ("t1", "Yes, do it")))
+
+    def test_last_run_follows_t3(self):
+        def run(o, status, started=True, ended=None):
+            return {"id": f"r{o}", "ordinal": o, "status": status, "startedAt": "2026-01-01T00:00:00Z" if started
+                    else None, "completedAt": ended}
+        t = "2026-01-01T00:0{}:00Z".format
+        self.assertIsNone(render.last_run({}))
+        self.assertEqual(render.last_run({"runs": [run(1, "completed", ended=t(1)), run(2, "failed", False, t(2)),
+                                                   run(3, "cancelled", False, t(3)), run(4, "queued", False)]})["id"], "r2")
+        self.assertEqual(render.last_run({"runs": [run(1, "completed", ended=t(1)),
+                                                   run(2, "rolled_back", ended=t(2))]})["id"], "r1")
+
     def test_failed_suggestions_are_retried_later(self):
         from t3bridge import core
-        self.sug.items = []  # model returns nothing usable
-        self.b.thread_view(self.s1)
-        self.assertEqual(self.b.suggestions["t1"]["status"], "ready")  # fake returns [] without raising
-        self.b.suggestions["t1"]["status"] = "failed"
-        self.b.suggestions["t1"]["at"] -= core.SUGGESTION_RETRY + 1
-        self.sug.items = ["Retry worked"]
+        self.t3.suggestion_error = "socket closed"
         v = self.b.thread_view(self.s1)
-        self.assertEqual(v["replies"][0]["label"], "Retry worked")
+        self.assertEqual(self.b.suggestions["t1"]["status"], "failed")
+        self.assertEqual(v["replies"][0]["label"], "Continue")
+        self.t3.suggestion_error = None
+        self.b.thread_view(self.s1)
+        self.assertEqual(len(self.t3.suggestion_reads), 1)  # not straight away
+        self.b.suggestions["t1"]["at"] -= core.SUGGESTION_RETRY + 1
+        v = self.b.thread_view(self.s1)
+        self.assertEqual(v["replies"][0]["label"], "Yes, do it")
 
     def test_finished_turn_triggers_suggestions(self):
+        from t3bridge import core
         self.t3.items["t2"] = [item(1, "user_message", text="go", createdBy="user"),
                                item(2, "assistant_message", text="done", streaming=False)]
-        self.t3.threads["t2"] = thread("t2", "p2", status="completed", itemCount=2)
+        self.t3.threads["t2"] = thread("t2", "p2", status="completed", itemCount=2,
+                                       latestRunCompletedAt=core._now_iso())
+        self.t3.suggestions["t2"] = ("run-t2", "Ship it")
         self.b.refresh()
         self.b.suggestions["t2"]["done"].wait(2)
         self.assertEqual(self.b.suggestions["t2"]["status"], "ready")
+        tid, run, wait = self.t3.suggestion_reads[-1]
+        self.assertEqual((tid, run), ("t2", "run-t2"))
+        self.assertGreater(wait, core.SUGGESTION_WINDOW - 10)  # just ended: wait for T3 to predict
 
     def test_start_thread_uses_t3_settings(self):
         v = self.b.start_thread(render.short_id("p1"), "Fix the login bug", client_msg_id="n1")
@@ -1311,7 +1397,7 @@ class PullRequestTests(unittest.TestCase):
         self.t3.pull_request_diff = lambda ref: {"patch": PATCH, "truncated": False, "nextCursor": None}
         self.t3.pull_request_threads = lambda ref: [{"id": "t1", "projectId": "p1", "title": "x", "archivedAt": None},
                                                     {"id": "gone", "projectId": "p1", "title": "y", "archivedAt": None}]
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.refresh()
         self.p1 = render.short_id("p1")
 
@@ -1423,7 +1509,7 @@ class UsageTests(unittest.TestCase):
                     "sources": [{"fingerprint": {"provider": "claude"}, "status": "ok", "distinctSessions": 3}],
                     "pricing": {"status": "fresh"}, "scanDurationMs": 5}
         self.t3.usage_summary = summary
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
 
     def test_windows(self):
         today = date(2026, 11, 28)
@@ -1599,7 +1685,7 @@ class ImageTests(unittest.TestCase):
             item(2, "assistant_message", streaming=False,
                  text=f"Here: ![screenshot]({self.png}) and ![web](https://x/y.png)"),
         ]
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.refresh()
 
     def tearDown(self):
@@ -1674,7 +1760,7 @@ class BrowserTests(unittest.TestCase):
                 raise T3SocketError("closed", close_code=self.close_code)
             return self.JPEG
         self.t3.preview_frame = frame
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.images.converter = None
         self.b.refresh()
         self.sid = render.short_id("t1")
@@ -1744,7 +1830,7 @@ class DeviceTests(unittest.TestCase):
                 raise self.error
             return self.PNG
         self.t3.device_screenshot = shot
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.images.converter = None
         self.b.refresh()
         self.sid = render.short_id("t1")
@@ -1802,7 +1888,7 @@ class HttpTests(unittest.TestCase):
         self.t3 = FakeT3()
         self.t3.threads["t1"] = thread("t1", itemCount=8)
         self.t3.items["t1"] = list(CONVERSATION)
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.settle_delay = 0
         self.b.refresh()
         self.httpd = serve(self.b, "127.0.0.1", 0, "secret")
@@ -1871,7 +1957,7 @@ class VoiceTests(unittest.TestCase):
         self.t3 = FakeT3()
         self.t3.threads["t1"] = thread("t1", itemCount=8)
         self.t3.items["t1"] = list(CONVERSATION)
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.settle_delay = 0
         self.b.refresh()
         self.tw = FakeTwilio()
@@ -2233,7 +2319,7 @@ class LiveTranscriptionTests(unittest.TestCase):
         self.t3 = FakeT3()
         self.t3.threads["t1"] = thread("t1", itemCount=8)
         self.t3.items["t1"] = list(CONVERSATION)
-        self.b = Bridge(self.t3, None)
+        self.b = Bridge(self.t3)
         self.b.settle_delay = 0
         self.b.refresh()
         self.tw = FakeTwilio()

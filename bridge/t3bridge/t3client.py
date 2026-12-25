@@ -14,6 +14,7 @@ import socket
 import ssl
 import struct
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -179,6 +180,51 @@ class T3Client:
                 elif tag == "Defect":
                     raise T3RpcError(method, msg)
                 # Chunks/acks for other requests are ignored: this client is unary-only.
+
+    def prompt_suggestion(self, thread_id: str, run_id: str, wait: float) -> str | None:
+        """T3's predicted next prompt for `run_id`, or None if none comes within `wait` seconds.
+
+        T3 keeps the prediction only in memory and offers it only as a stream
+        (`orchestration.subscribePromptSuggestion`), which sends the current value first and
+        then each change. This reads it on its own socket, so the shared one stays unary,
+        and always gets that first value, however short `wait` is.
+        """
+        ticket = self._http("POST", "/api/auth/websocket-ticket/rpc")["ticket"]
+        qs = urllib.parse.urlencode({"orchestrationProtocol": ORCHESTRATION_PROTOCOL, "wsTicket": ticket})
+        ws = _WebSocket.connect(f"{self.base_url}/ws?{qs}", self.timeout)
+        method = "orchestration.subscribePromptSuggestion"
+        deadline = time.monotonic() + wait
+        first = True
+        try:
+            ws.send_text(json.dumps({"_tag": "Request", "id": "1", "tag": method,
+                                     "payload": {"threadId": thread_id}, "headers": []}))
+            while True:
+                left = deadline - time.monotonic()
+                if not first and left <= 0:
+                    return None
+                ws.sock.settimeout(self.timeout if first else left)
+                try:
+                    text = ws.recv_text()
+                except socket.timeout:
+                    if first:
+                        raise T3SocketError(f"{method}: no answer") from None
+                    return None
+                for msg in _decode_frame(text):
+                    tag = msg.get("_tag")
+                    if tag == "Ping":
+                        ws.send_text(json.dumps({"_tag": "Pong"}))
+                    elif tag == "Chunk":
+                        ws.send_text(json.dumps({"_tag": "Ack", "requestId": msg.get("requestId")}))
+                        first = False
+                        for value in msg.get("values") or []:
+                            if isinstance(value, dict) and value.get("runId") == run_id:
+                                return (value.get("text") or "").strip() or None
+                    elif tag == "Exit":
+                        raise T3RpcError(method, msg.get("exit"))
+                    elif tag == "Defect":
+                        raise T3RpcError(method, msg)
+        finally:
+            ws.close()
 
     def dispatch(self, command: dict) -> dict:
         command.setdefault("commandId", new_id())

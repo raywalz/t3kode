@@ -38,8 +38,10 @@ SHORTCUTS = {
 APPROVAL_BUTTONS = [("accept", "Allow"), ("acceptForSession", "Allow for session"),
                     ("decline", "Decline")]
 
-SUGGESTION_WAIT = 12.0  # seconds a thread view waits for suggestions already being generated
-SUGGESTION_RETRY = 30.0  # seconds before a failed generation is tried again
+SUGGESTION_WAIT = 12.0  # seconds after a turn ends that a thread view waits for T3's suggestion
+SUGGESTION_WINDOW = 60.0  # seconds after a run ends that T3 may still be predicting the next prompt
+SUGGESTION_RETRY = 30.0  # seconds before a failed read is tried again
+SUGGESTING_DRIVERS = {"claudeAgent", "codex"}  # providers a thread view waits for
 DEVICE_ACTIVE_WINDOW = 120.0  # poll fast for this long after the last device request
 CONFIG_TTL = 30.0  # seconds T3's server config (models, settings) is reused
 
@@ -221,11 +223,10 @@ def _is_subagent(t: dict) -> bool:
 
 
 class Bridge:
-    def __init__(self, client, suggester=None, *, poll_fast: float = 2.0, poll_slow: float = 20.0,
+    def __init__(self, client, *, poll_fast: float = 2.0, poll_slow: float = 20.0,
                  token_keeper=None, images: Images | None = None, updater=None):
         self.client = client
         self.updater = updater  # update.Updater: release checks and self-updates
-        self.suggester = suggester
         self.voice = None  # voice.Voice when voice replies are on
         self.token_keeper = token_keeper
         self.images = images or Images(client)
@@ -241,12 +242,12 @@ class Bridge:
         self.wake_keys: dict[str, tuple] = {}
         self.by_short: dict[str, str] = {}  # short id -> long id (threads and projects)
         self.entries: dict[str, tuple] = {}  # long id -> (sig, items, unfolded entries)
-        self.snapshots: dict[str, tuple] = {}  # long id -> (sig, context usage, queue)
+        self.snapshots: dict[str, tuple] = {}  # long id -> (sig, context usage, queue, last run)
         # Older pages of threads too big for a whole transcript, fetched as the device
         # pages back: long id -> {"rows": [...] oldest first, "cursor": str, "more": bool}
         self.history: dict[str, dict] = {}
         self.pending: dict[str, tuple[tuple, list[dict]]] = {}
-        self.suggestions: dict[str, dict] = {}  # long id -> {cursor, status, items}
+        self.suggestions: dict[str, dict] = {}  # long id -> {run, status, text}
         self.partial_answers: dict[str, dict] = {}  # request id -> {question id: answer}
         self.multi_picks: dict[tuple, list[str]] = {}  # (request id, question id) -> ticked labels
         self.done_requests: OrderedDict[str, dict] = OrderedDict()  # client_msg_id -> response
@@ -254,7 +255,6 @@ class Bridge:
         self._config: tuple[float, dict] | None = None  # (fetched at, server config)
         self.stop_capability = True
         self.environment_id: str | None = None  # T3's environment, for citation links
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="suggest")
         # Fetches transcripts in the background for list previews (T3's own preview
         # field, latestVisibleMessage, is usually null).
         self.prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prefetch")
@@ -274,7 +274,6 @@ class Bridge:
 
     def close(self) -> None:
         self._stop.set()
-        self.pool.shutdown(wait=False, cancel_futures=True)
         self.prefetch_pool.shutdown(wait=False, cancel_futures=True)
 
     def _poll_loop(self) -> None:
@@ -472,15 +471,15 @@ class Bridge:
             return cached[1], cached[2]
         try:
             proj = self.client.thread_bounded(t["id"])["projection"]
-            info = (render.context_usage(proj), render.queue_state(proj))
+            info = (render.context_usage(proj), render.queue_state(proj), render.last_run(proj))
         except Exception as e:
             log.warning("thread snapshot: %s", e)
-            info = (None, None)
+            info = (None, None, None)
         self.snapshots[t["id"]] = (sig, *info)
-        return info
+        return info[:2]
 
     def _entries(self, t: dict) -> list[dict]:
-        """Every step, unfolded: for suggestions and previews."""
+        """Every step, unfolded: for list previews."""
         return self._load(t)[1]
 
     def _pending(self, t: dict) -> list[dict]:
@@ -558,7 +557,7 @@ class Bridge:
         cached = self.entries.get(t["id"])
         lvm = (t.get("latestVisibleMessage") or {}).get("text")
         if lvm:
-            lvm = " ".join(render.split_replies(lvm)[0].split())[:80]
+            lvm = " ".join(render.strip_replies(lvm).split())[:80]
         prev = render.preview(cached[2]) if cached else (lvm or "")
         row = {"id": render.short_id(t["id"]), "title": t.get("title") or "Untitled",
                "state": render.thread_state(t), "unread": render.is_unread(t),
@@ -627,7 +626,7 @@ class Bridge:
                 break
 
         if state in ("done", "failed") and self._wants_suggestions(t["id"]):
-            self._await_suggestions(t, cursor)
+            self._await_suggestion(t)
 
         unread = render.is_unread(t)
         if visit and unread:
@@ -637,7 +636,7 @@ class Bridge:
             except Exception as e:
                 log.warning("visit failed: %s", e)
 
-        pending_view, replies, typed = self._replies(t, state, cursor)
+        pending_view, replies, typed = self._replies(t, state)
         context, queue = self._snapshot_info(t)
         parent = self.threads.get((t.get("lineage") or {}).get("parentThreadId") or "")
         body = {
@@ -713,7 +712,7 @@ class Bridge:
             raise BridgeError(400, "this model has no plan mode")
         self.client.set_interaction_mode(t["id"], mode, command_id=_stable_id(cmid, "i"))
 
-    def _replies(self, t: dict, state: str, cursor: int):
+    def _replies(self, t: dict, state: str):
         """(pending description, buttons, what typed text does)."""
         if state == "needs_you":
             secret = self._pending_secret(t)
@@ -732,10 +731,10 @@ class Bridge:
         if plan is not None:
             buttons.append({"id": f"p:{render.short_id(plan['planId'])}", "label": "Implement plan",
                             "kind": "plan"})
-        sug = self.suggestions.get(t["id"])
-        if sug and sug["cursor"] == cursor and sug["status"] == "ready":
-            for i, text in enumerate(sug["items"]):
-                buttons.append({"id": f"s:{cursor}:{i}", "label": text, "kind": "suggestion"})
+        sug = self._suggestion(t)
+        if sug:
+            buttons.append({"id": f"s:{render.short_id(sug['run'])}", "label": sug["text"],
+                            "kind": "suggestion"})
         for key, (label, _) in SHORTCUTS.items():
             buttons.append({"id": f"c:{key}", "label": label, "kind": "shortcut"})
         return None, buttons, "message"
@@ -842,58 +841,92 @@ class Bridge:
         return view, buttons, "message"
 
     # ---- suggestions --------------------------------------------------------
+    # After a completed turn, T3 predicts the user's next message (Claude and Codex, and Pi and
+    # ACP agents after 0.1.16) while its prompt suggestions setting is on. Reply offers it.
 
     def _wants_suggestions(self, tid: str) -> bool:
         t = self.threads.get(tid)
-        return bool(t and self._top_level(t))
+        if not (t and self._top_level(t)):
+            return False
+        try:  # a T3 too old to have the setting doesn't have the method either
+            return (self._server_config().get("settings") or {}).get("promptSuggestionsEnabled") is True
+        except Exception as e:
+            log.warning("server config failed: %s", e)
+            return False
+
+    def _suggestion_run(self, t: dict) -> tuple[str, str | None] | None:
+        """(id, end time) of the run whose suggestion T3's own clients would offer: the
+        thread's latest, if it completed. A queued message that was steered into the turn
+        leaves a cancelled run that never started, which is skipped, as are undone runs."""
+        status = t.get("status")
+        if status == "completed":
+            return (t["latestRunId"], t.get("latestRunCompletedAt")) if t.get("latestRunId") else None
+        if status == "rolled_back" or (status == "cancelled" and not t.get("latestRunStartedAt")):
+            self._snapshot_info(t)
+            run = self.snapshots[t["id"]][3]
+            if run and run.get("status") == "completed":
+                return run["id"], run.get("completedAt")
+        return None
+
+    def _suggestion(self, t: dict) -> dict | None:
+        """The suggestion to offer, if T3 made one for the run that counts."""
+        sug = self.suggestions.get(t["id"])
+        if not (sug and sug["status"] == "ready" and sug["text"]):
+            return None
+        run = self._suggestion_run(t)
+        return sug if run and run[0] == sug["run"] and self._wants_suggestions(t["id"]) else None
 
     def _schedule_suggestions(self, tid: str) -> dict | None:
         t = self.threads.get(tid)
-        if t is None:
+        latest = self._suggestion_run(t) if t else None
+        if latest is None:
             return None
-        try:
-            entries = self._entries(t)
-        except Exception as e:
-            log.warning("suggestions: transcript failed: %s", e)
-            return None
-        if not entries or entries[-1]["role"] != "agent":
-            return None
-        cursor = entries[-1]["o"]
-        written = entries[-1].get("replies")  # the agent's own, from its reply
-        if written is None and self.suggester is None:
-            return None
+        run, completed_at = latest
         with self.cond:
             cur = self.suggestions.get(tid)
-            if cur and cur["cursor"] == cursor and not (
+            if cur and cur["run"] == run and not (
                     cur["status"] == "failed" and time.monotonic() - cur["at"] > SUGGESTION_RETRY):
                 return cur
-            slot = {"cursor": cursor, "status": "pending", "items": [], "done": threading.Event(),
+            slot = {"run": run, "status": "pending", "text": None, "done": threading.Event(),
                     "at": time.monotonic()}
             self.suggestions[tid] = slot
-            if written is not None:
-                slot.update(status="ready", items=written)
-                slot["done"].set()
-                return slot
-        self.pool.submit(self._run_suggestions, tid, slot, entries[-12:])
+        # A run that just ended may still get one; for an older run, read what T3 has.
+        ended = render._ts(completed_at)
+        wait = SUGGESTION_WINDOW
+        if ended is not None:
+            wait -= (datetime.now(timezone.utc) - ended).total_seconds()
+        # A thread each, not a pool: most of its time is spent waiting on T3, and one
+        # thread's wait mustn't hold up another's suggestion.
+        threading.Thread(target=self._run_suggestions, daemon=True, name="suggest",
+                         args=(tid, slot, max(0.0, min(wait, SUGGESTION_WINDOW)))).start()
         return slot
 
-    def _run_suggestions(self, tid: str, slot: dict, entries: list[dict]) -> None:
+    def _run_suggestions(self, tid: str, slot: dict, wait: float) -> None:
         try:
-            slot["items"] = self.suggester.suggest(entries)
+            slot["text"] = self.client.prompt_suggestion(tid, slot["run"], wait)
             slot["status"] = "ready"
         except Exception as e:
-            log.warning("suggestions failed: %s", e)
+            log.warning("suggestion failed: %s", e)
             slot["status"] = "failed"
         finally:
-            slot["done"].set()
             with self.cond:
-                self._bump(tid)
-                self.cond.notify_all()
+                # Without a suggestion the screen stays as it is, so there's nothing to render again.
+                if slot["text"] and self.suggestions.get(tid) is slot:
+                    self._bump(tid)
+                    self.cond.notify_all()
+            slot["done"].set()  # after the bump, so a view that waited has the new version
 
-    def _await_suggestions(self, t: dict, cursor: int) -> None:
+    def _await_suggestion(self, t: dict) -> None:
+        """Wait a little for a suggestion on its way, so it shows in the same redraw as the
+        reply. Only for providers known to make them: others' replies would just be late."""
         slot = self._schedule_suggestions(t["id"])  # returns the existing slot if still good
-        if slot and slot["status"] == "pending":
-            slot["done"].wait(SUGGESTION_WAIT)
+        if slot and slot["status"] == "pending" and self._driver(t.get("modelSelection")) in SUGGESTING_DRIVERS:
+            slot["done"].wait(max(0.0, slot["at"] + SUGGESTION_WAIT - time.monotonic()))
+
+    def _driver(self, sel: dict | None) -> str | None:
+        inst = (sel or {}).get("instanceId")
+        return next((p.get("driver") for p in self._server_config().get("providers") or []
+                     if p.get("instanceId") == inst), None)
 
     # ---- waiting ------------------------------------------------------------
 
@@ -959,7 +992,7 @@ class Bridge:
         for it in reversed(items):
             if it.get("type") != "assistant_message" or it.get("streaming") or not it.get("messageId"):
                 continue
-            text = render.rendered_text(render.split_replies(it.get("text") or "")[0])
+            text = render.rendered_text(render.strip_replies(it.get("text") or ""))
             span = render.find_quote(text, selected)
             if span is None:
                 continue
@@ -1046,11 +1079,10 @@ class Bridge:
                                          message_id=_stable_id(cmid, "m"))
                 return
         elif kind == "s":
-            cursor, _, idx = rest.partition(":")
-            sug = self.suggestions.get(tid)
-            if not sug or str(sug["cursor"]) != cursor or not idx.isdigit() or int(idx) >= len(sug["items"]):
+            sug = self._suggestion(t)
+            if not sug or render.short_id(sug["run"]) != rest:
                 raise BridgeError(409, "that suggestion is out of date")
-            self.client.send_message(tid, sug["items"][int(idx)], command_id=_stable_id(cmid, "c"),
+            self.client.send_message(tid, sug["text"], command_id=_stable_id(cmid, "c"),
                                      message_id=_stable_id(cmid, "m"))
             return
         elif kind == "p":

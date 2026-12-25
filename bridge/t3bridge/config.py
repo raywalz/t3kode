@@ -43,14 +43,6 @@ class Config:
     port: int = 8787
     # Token the device sends to the bridge. Required unless the bridge only listens on loopback.
     device_token: str = ""
-    # OpenAI-compatible endpoint for suggested replies. Empty disables suggestions.
-    suggest_url: str = ""
-    suggest_api_key: str = ""
-    suggest_model: str = ""
-    # Sent as `reasoning_effort` when non-empty. Reasoning models otherwise spend the
-    # whole token budget thinking and return nothing.
-    suggest_reasoning_effort: str = "none"
-    suggest_count: int = 3
     # Seconds between T3 polls while something is live or a device is waiting, and otherwise.
     poll_fast: float = 2.0
     poll_slow: float = 20.0
@@ -92,11 +84,6 @@ class Config:
             host=env.get("BRIDGE_HOST", "127.0.0.1"),
             port=int(env.get("BRIDGE_PORT", "8787")),
             device_token=env.get("BRIDGE_TOKEN", ""),
-            suggest_url=env.get("SUGGEST_URL", ""),
-            suggest_api_key=env.get("SUGGEST_API_KEY", ""),
-            suggest_model=env.get("SUGGEST_MODEL", ""),
-            suggest_reasoning_effort=env.get("SUGGEST_REASONING_EFFORT", "none"),
-            suggest_count=int(env.get("SUGGEST_COUNT", "3")),
             poll_fast=float(env.get("POLL_FAST", "2")),
             poll_slow=float(env.get("POLL_SLOW", "20")),
             t3_token_command=env.get("T3_TOKEN_COMMAND", ""),
@@ -113,8 +100,6 @@ class Config:
             raise SystemExit(
                 f"BRIDGE_HOST={cfg.host} is reachable from other machines; set BRIDGE_TOKEN too."
             )
-        if cfg.suggest_url and not cfg.suggest_model:
-            raise SystemExit("SUGGEST_URL is set but SUGGEST_MODEL is not.")
         cfg.check_voice()
         return cfg
 
