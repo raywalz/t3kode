@@ -17,7 +17,6 @@ from datetime import datetime
 
 from . import prs
 from .markdown import image_placeholder, text_html, to_html
-from .suggest import parse_suggestions
 
 LIVE_STATUSES = {"queued", "preparing", "starting", "running", "waiting"}
 
@@ -105,6 +104,19 @@ def active_run(projection: dict) -> dict | None:
     return next((r for r in reversed(projection.get("runs") or []) if r.get("status") in _ACTIVE_RUN), None)
 
 
+def last_run(projection: dict) -> dict | None:
+    """The latest run that ran and wasn't undone, as T3's latestExecutedRun picks it: a
+    queued message cancelled before it started never ran; the last to end is the latest."""
+    ran = [r for r in projection.get("runs") or []
+           if r.get("status") not in ("queued", "rolled_back")
+           and not (r.get("status") == "cancelled" and not r.get("startedAt"))]
+
+    def key(r: dict) -> tuple:
+        ended = _ts(r.get("completedAt"))
+        return ended is None, ended.timestamp() if ended else 0, r.get("ordinal", 0)
+    return max(ran, key=key, default=None)
+
+
 def queue_state(projection: dict) -> dict | None:
     """Messages waiting for the running turn to end, as the app's queue above the
     composer lists them (T3's deriveThreadQueueWorkflowState): oldest first, with what
@@ -174,19 +186,16 @@ def is_unread(thread: dict) -> bool:
 
 # ---- text cleanup -----------------------------------------------------------
 
-# Agents end a reply with <!-- replies: ["…", …] --> (see docs/bridge-api.md); some
-# leave out the "replies:" label, so a trailing comment holding an array counts. T3's
-# desktop hides HTML comments; the bridge strips it and offers the replies as buttons.
-_REPLIES = re.compile(r"\s*<!--\s*(?:replies\s*:\s*)?(\[.*?\])\s*-->\s*\Z", re.S | re.I)
+# Agents once ended replies with <!-- replies: ["…", …] --> for the bridge to offer;
+# T3's own prompt suggestion replaced that, but older threads (and agents still told to)
+# have them. T3's desktop hides HTML comments, so the bridge strips a trailing one too.
+_REPLIES = re.compile(r"\s*<!--\s*(?:replies\s*:\s*)?\[.*?\]\s*-->\s*\Z", re.S | re.I)
 
 
-def split_replies(text: str) -> tuple[str, list[str] | None]:
-    """(text without the replies comment, the agent's suggested replies or None).
-    Only a comment that ends the message counts, so one quoted mid-reply stays."""
+def strip_replies(text: str) -> str:
+    """The text without a trailing replies comment. One quoted mid-reply stays."""
     m = _REPLIES.search(text)
-    if not m:
-        return text, None
-    return text[: m.start()], parse_suggestions(m.group(1), 4)
+    return text[: m.start()] if m else text
 
 
 _LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
@@ -781,7 +790,7 @@ def render_items(items: list[dict], child_info=None, image_ref=None,
         if it.get("type") == "checkpoint" and it.get("files"):
             files_by_run[run] = it["files"]
         elif (it.get("type") == "assistant_message" and not it.get("streaming")
-              and split_replies(it.get("text", ""))[0].strip()):
+              and strip_replies(it.get("text", "")).strip()):
             last_reply[run] = it.get("ordinal", 0)
     entries: list[dict] = []
     group: list[tuple[str, list[str], bool]] = []
@@ -839,7 +848,7 @@ def render_items(items: list[dict], child_info=None, image_ref=None,
         if kind == "assistant_message":
             if item.get("streaming"):
                 continue
-            body, replies = split_replies(item.get("text", ""))
+            body = strip_replies(item.get("text", ""))
             if not body.strip():
                 continue
             flush()
@@ -851,8 +860,6 @@ def render_items(items: list[dict], child_info=None, image_ref=None,
                 text, files_html = changed_files(files_by_run[run], key in expanded, key)
                 entry["text"] += "\n" + text
                 entry["html"] += files_html
-            if replies is not None:
-                entry["replies"] = replies
             entries.append(entry)
         elif kind == "proposed_plan":
             if item.get("streaming"):
@@ -944,7 +951,7 @@ def live_activity(items: list[dict], live_run: str | None, started_at=None, now=
         verb, objs = current
         live["now"] = f"{_LIVE_VERB.get(verb, verb.capitalize())} {', '.join(objs[:3])}".strip()
     if draft is not None:
-        body = split_replies(draft.get("text") or "")[0].strip()
+        body = strip_replies(draft.get("text") or "").strip()
         if body:
             body = _clip_end(body, DRAFT_MAX)
             live["draft_text"] = clean_text(body)

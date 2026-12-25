@@ -9,7 +9,7 @@ labels and sends back IDs.
   The bridge refuses to listen on a non-loopback address without one.
 - Errors: `{"error": "..."}` with 400 (bad input), 401, 404 (unknown thread or project),
   409 (a button that's out of date: the request was already answered, or a suggestion
-  belongs to an older turn), or 502 (T3 failed).
+  belongs to an older run), or 502 (T3 failed).
 - IDs are short (8 characters), stable aliases for T3's long IDs. They survive bridge restarts.
 - Each entry comes twice: `text` is plain (markdown stripped) and `html` is the same
   content as simple HTML (headings, bold/italic, lists, tables, code blocks, quotes)
@@ -25,7 +25,7 @@ never shows (reasoning, replies still being written), and those don't count as
 changes, so a device never redraws an identical screen.
 
 By default, new steps in a turn that's still running don't count either: the view
-changes when the turn ends, a question appears, or suggestions arrive. Pass
+changes when the turn ends, a question appears, or a suggestion arrives. Pass
 `progress=1` to the thread view and the thread wait (and `"progress": true` in the
 reply body) to include the running turn's steps and its live activity (`live`, below).
 The device's "Show progress while working" setting does this.
@@ -154,7 +154,7 @@ uses it. Returns the new thread view. Choosing the current model changes nothing
    {"o": 1000005, "role": "agent", "text": "The session cookie expired early. I fixed it."}],
  "pending": null,
  "replies": [
-   {"id": "s:1000005:0", "label": "Great, add a test for it", "kind": "suggestion"},
+   {"id": "s:k3v9q2xa", "label": "Great, add a test for it", "kind": "suggestion"},
    {"id": "c:continue", "label": "Continue", "kind": "shortcut"},
    {"id": "c:summarize", "label": "Summarize where we are", "kind": "shortcut"}],
  "typed": "message"}
@@ -218,12 +218,14 @@ uses it. Returns the new thread view. Choosing the current model changes nothing
   time as you go back, so going back through those can take a moment longer.
 - `after=<cursor>` returns only entries newer than a cursor (`cursor` is the `o` of the last entry).
 - `visit=1` marks the thread read in T3 (pass it when the user opens the thread).
-- When the thread has just finished, the call waits up to 12 s for suggestions
-  already being generated, so one redraw shows both the reply and the buttons.
-- Suggestions come from the agent itself when its last reply ends with
-  `<!-- replies: ["Go", "Wait, run the tests first"] -->`. The bridge strips that
-  comment from the entry, and T3's desktop doesn't show HTML comments either.
-  Only a reply without one goes to the `SUGGEST_*` model, if it's configured.
+- The suggestion is T3's prompt suggestion: its guess at your next message, made after a
+  completed turn (Claude and Codex, and Pi and ACP agents after T3 0.1.16, while T3's
+  prompt suggestions setting is on). As in T3's own apps, it's offered only while its run
+  is the latest that ran, and only if that run completed.
+  When a Claude or Codex turn has just finished, the call waits up to 12 s for it, so one
+  redraw shows both the reply and the button; one that comes later changes the view.
+- A reply that ends with a `<!-- replies: [...] -->` comment (an older way for agents to
+  suggest replies) shows without it, as T3's desktop hides HTML comments.
 
 **`replies`**: buttons in display order. Send back `id` unchanged.
 
@@ -232,7 +234,7 @@ uses it. Returns the new thread view. Choosing the current model changes nothing
 | `needs_you`, approval | Allow · Allow for session · Decline |
 | `needs_you`, question | one per option, then Stop |
 | `working` | Stop |
-| `done` / `failed` / `idle` | Implement plan (if a plan is waiting), 0–4 suggestions, then Continue · Summarize where we are |
+| `done` / `failed` / `idle` | Implement plan (if a plan is waiting), T3's suggestion (if any), then Continue · Summarize where we are |
 
 **Implement plan** (`kind: "plan"`, id `p:<plan>`) appears while T3 marks the thread's
 latest proposed plan as actionable. It does what the app's Implement button does: leaves

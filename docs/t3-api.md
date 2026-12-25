@@ -270,14 +270,37 @@ number}`. The contracts are in `packages/contracts/src/pullRequest.ts`.
 - Everything else (`comment`, `submitReview`, `runAction`, labels, reviewers, …) changes
   the PR and needs `orchestration:operate`; the bridge doesn't use it.
 
+## Prompt suggestion (stream)
+
+After a completed turn, T3 predicts the user's next message: Claude through its SDK's
+prompt suggestions, Codex by sampling a throwaway turn (Pi and ACP agents too, after
+0.1.16), while the server setting `promptSuggestionsEnabled` is on (the default). It's
+under 20 words, kept only in memory (lost when T3 restarts), and never offered to
+delegated threads.
+The only way to read it is the streaming RPC `orchestration.subscribePromptSuggestion`
+(`{threadId}`, needs `orchestration:read`):
+
+- Each `Chunk` carries `values: [{runId, text} | null]`. The first comes at once with
+  the current value; later ones only when it changes. Answer each with
+  `{"_tag": "Ack", "requestId": ...}` (the output window); close the socket or send
+  `Interrupt` to stop.
+- A suggestion belongs to the run that produced it. T3's apps show it only while that
+  run is the thread's latest completed run (`offeredPromptSuggestion` in
+  `client-runtime/src/state/threadActivityAnnouncement.ts`), so match `runId` against
+  the shell's `latestRunId` when the thread's status is `completed`. Steering a queued
+  message leaves its run `cancelled` with no `startedAt`, and still the latest; T3 then
+  goes by the last run that ran (`latestExecutedRun`), as it does after a rollback.
+- A server without `promptSuggestionsEnabled` in its settings doesn't have the method.
+
+The bridge opens its own socket per read (`T3Client.prompt_suggestion`), takes the first
+value for the latest run, and closes it, waiting up to a minute after the run ended.
+
 ## Change notifications (not used yet)
 
 `orchestration.subscribeShell` (`{afterSequence?}`) and
-`orchestration.subscribeThread` are streaming RPCs (Chunk messages). The
-server wraps the protocol in an output window (`withOutputWindow`), so stream
-consumers probably need to send `Ack`s. The bridge could use `subscribeShell`
-to learn when turns finish instead of polling the snapshot, which also gives a
-clean trigger for generating suggestions. The bridge polls
+`orchestration.subscribeThread` are streaming RPCs too (see above for the framing).
+The bridge could use `subscribeShell` to learn when turns finish instead of polling
+the snapshot. The bridge polls
 `/api/orchestration/shell` instead: every 2 s while something runs or a device is
 active, every 20 s otherwise. The trade-off: polling is simpler and resyncs for
 free after restarts, but it re-downloads the snapshot and lags by up to one interval.

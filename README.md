@@ -8,8 +8,8 @@ A [KOReader](https://koreader.rocks) plugin (Lua) that talks to [T3 Code](https:
 through a small bridge (Python) on your computer. Read and reply to threads on a Kobo,
 Kindle, PocketBook, or anything else that runs KOReader.
 
-Replying is tap-first: answer the agent's questions and approvals with a tap, pick
-one of a few suggested replies, or tap Continue / Summarize / Stop. The on-screen
+Replying is tap-first: answer the agent's questions and approvals with a tap, send
+T3's suggested reply, or tap Continue / Summarize / Stop. The on-screen
 keyboard is there for everything else.
 
 <p>
@@ -39,9 +39,9 @@ break it until the bridge catches up ([notes](docs/t3-api.md)).
   and grayscale when ImageMagick is installed); tap one to view it full screen.
 - **Replies:** T3's pending approvals (Allow / Allow for session / Decline) and questions
   (single or multiple choice) are buttons, answered the same way the desktop app
-  answers them. After each turn, a small model suggests a few likely replies; the
-  Reply button offers them, with Type… below. Typed replies use a box that grows
-  with the text. The keyboard is iPhone-style: four rows of bigger keys, 123 and #+= pages,
+  answers them. After each turn, the Reply button offers T3's guess at your next
+  message (the prompt suggestion Tab accepts in the desktop app), with Type… below.
+  Typed replies use a box that grows with the text. The keyboard is iPhone-style: four rows of bigger keys, 123 and #+= pages,
   shift for one letter (tap twice or hold for caps lock), capitals at the start of a
   sentence, two spaces for ". ", a swipe on the space bar to move the cursor, and
   backspace that repeats while held (letters, then words).
@@ -94,8 +94,7 @@ e-reader (KOReader + t3.koplugin)  ──HTTP/JSON──▶  bridge  ──T3's 
 
 - **The bridge** (`bridge/`, Python 3.12, standard library only) runs next to the T3
   server. It holds the T3 credential, talks to T3's HTTP and WebSocket API, and serves
-  a small, e-ink-friendly API to the device. It also generates suggested replies with
-  any OpenAI-compatible endpoint.
+  a small, e-ink-friendly API to the device.
 - **The plugin** (`plugin/t3.koplugin`) is a thin client built from KOReader's own
   widgets. All T3-specific work happens on the bridge.
 
@@ -123,8 +122,8 @@ It asks a couple of questions and does the rest:
 
 Run it again whenever you like (to switch from Wi-Fi to Tailscale, say). It keeps
 what still works. `--no-service` leaves the service alone, and `--no-plugin` skips
-the e-reader. Suggested replies and voice replies are optional extras, added to `.env`
-afterwards: see `.env.example` and [Voice replies](#voice-replies-optional).
+the e-reader. Voice replies are an optional extra, added to `.env` afterwards: see
+`.env.example` and [Voice replies](#voice-replies-optional).
 
 The setup command is new, and so far it's been tested on Linux only.
 
@@ -153,7 +152,6 @@ cd bridge && python3 -m t3bridge
 - `BRIDGE_TOKEN`: a secret the e-reader sends. Make one with
   `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`.
 - `BRIDGE_HOST`: where the bridge listens. See step 2.
-- Optionally `SUGGEST_URL`, `SUGGEST_API_KEY`, `SUGGEST_MODEL` for suggested replies.
 
 Check it from the same machine:
 

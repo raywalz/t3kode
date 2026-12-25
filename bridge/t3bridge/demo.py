@@ -73,7 +73,9 @@ def _threads():
                    "lastVisitedAt": _ts(minutes_ago + 1), "itemCount": len(items),
                    "pendingRuntimeRequest": None, "lineage": {"parentThreadId": None},
                    "modelSelection": {"instanceId": "demo", "model": "demo"},
-                   "runtimeMode": "approval-required", "activeRunId": None, **extra}, items))
+                   "runtimeMode": "approval-required", "activeRunId": None,
+                   "latestRunId": next((i["runId"] for i in reversed(items) if i.get("runId")), None),
+                   **extra}, items))
 
     thread("login", "app", "Fix the flaky login test", "completed", 12, _run("r1", 20, [
         ("user_message", {"text": "The login test fails about one run in ten. Can you find out why?"}),
@@ -160,10 +162,10 @@ class DemoT3:
         return {"authenticated": True, "expiresAt": _ts(-60 * 24 * 365)}
 
     def server_config(self):
-        return {"settings": {"defaultRuntimeMode": "approval-required",
+        return {"settings": {"defaultRuntimeMode": "approval-required", "promptSuggestionsEnabled": True,
                              "defaultModelSelection": {"instanceId": "demo", "model": "demo"},
                              "favorites": [{"provider": "demo", "model": "demo"}]},
-                "providers": [{"instanceId": "demo", "displayName": "Demo", "status": "ready",
+                "providers": [{"instanceId": "demo", "driver": "claudeAgent", "displayName": "Demo", "status": "ready",
                                "models": [{"slug": "demo", "name": "Demo model"},
                                           {"slug": "demo-fast", "name": "Demo fast"}]}]}
 
@@ -218,6 +220,19 @@ class DemoT3:
     def thread_bounded(self, tid):
         return self.thread_snapshot(tid)
 
+    def prompt_suggestion(self, tid, run_id, wait):
+        """A canned next prompt, as T3 predicts one after each turn."""
+        with self.lock:
+            if self.threads[tid].get("latestRunId") != run_id:
+                return None
+            last = next((i.get("text", "") for i in reversed(self.items.get(tid, []))
+                         if i.get("type") == "assistant_message"), "").lower()
+        if "pull request" in last:
+            return "Yes, open the pull request"
+        if "decision" in last:
+            return "Skip the charting upgrade for now"
+        return "Thanks, can you add a test?"
+
     # ---- writes ----
     def _add(self, tid, kind, **fields):
         items = self.items.setdefault(tid, [])
@@ -246,7 +261,8 @@ class DemoT3:
     def send_message(self, tid, text, **_kw):
         with self.lock:
             t = self.threads[tid]
-            t.update(status="running", activeRunId=f"run-{uuid.uuid4().hex[:6]}", pendingRuntimeRequest=None)
+            run = f"run-{uuid.uuid4().hex[:6]}"
+            t.update(status="running", activeRunId=run, latestRunId=run, pendingRuntimeRequest=None)
             self._add(tid, "user_message", text=text)
         self._work_then_reply(tid, REPLIES.get(tid, "Done. (This is the demo bridge, so this reply is canned.)"))
         return {"sequence": 1}
@@ -296,7 +312,8 @@ class DemoT3:
                                  "createdBy": "user", "createdAt": _now(), "updatedAt": _now(),
                                  "latestRunCompletedAt": None, "lastVisitedAt": _now(), "itemCount": 0,
                                  "pendingRuntimeRequest": None, "lineage": {"parentThreadId": None},
-                                 "activeRunId": "run-new", "runtimeMode": "approval-required",
+                                 "activeRunId": "run-new", "latestRunId": "run-new",
+                                 "runtimeMode": "approval-required",
                                  "modelSelection": model}
             self._add(tid, "user_message", text=text)
         self._work_then_reply(tid, "Started on it. (Demo bridge: this reply is canned.)")

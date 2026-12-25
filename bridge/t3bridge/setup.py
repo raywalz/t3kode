@@ -6,7 +6,7 @@ Signs the bridge in to T3 (minting a token that renews itself), makes the e-read
 token, picks an address the e-reader can reach, writes .env, installs the bridge as a
 service (systemd on Linux, launchd on a Mac), checks that it answers, and installs the
 plugin onto a connected e-reader. Run it again any time: it keeps what still works.
-Optional features (suggested replies, voice) are added to .env by hand; see .env.example.
+Optional features (voice replies by phone) are added to .env by hand; see .env.example.
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ def env_line(key: str, value: str) -> str:
 
 NEW_ENV = """\
 # Written by `python3 -m t3bridge setup`; run it again to change these.
-# Optional features (suggested replies, voice replies by phone) and other settings
+# Optional features (voice replies by phone) and other settings
 # are explained in .env.example: copy the lines you want into this file.
 """
 
@@ -279,7 +279,7 @@ class Setup:
         if plugin:
             self.plugin(url)
         self.say("\nDone. On the e-reader, T3 KOde is the first item in the Tools tab.")
-        self.say("Optional: suggested replies and voice replies; see .env.example and the README.")
+        self.say("Optional: voice replies by phone; see .env.example and the README.")
 
     def sign_in(self) -> None:
         t3_url = self.value("T3_URL", "http://127.0.0.1:3773")
