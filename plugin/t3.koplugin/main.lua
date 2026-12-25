@@ -262,6 +262,8 @@ function T3:showSettings()
             end,
         }})
     end
+    local ring_row = self:ringTranscriptionRow(reopen)
+    if ring_row then table.insert(rows, #rows, ring_row) end
     dialog = ButtonDialog:new{
         title = _("T3 KOde settings"),
         buttons = rows,
@@ -301,6 +303,37 @@ end
 
 local function notify(text, timeout)
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout or 4 })
+end
+
+--- The settings row for the ring's transcription (shared with KO Beeper, through the ring
+--- service): OpenAI, or the iPhone's own, which the Pebble app sends with each note when
+--- its "What to send" includes the transcription. Nil without a ring.
+function T3:ringTranscriptionRow(reopen)
+    if not self.ring_on then return nil end
+    local ok, ring = self.api:ringSettings()
+    if not ok then
+        return {{
+            text = _("Ring transcription: couldn't ask (tap to retry)"),
+            callback = reopen,
+        }}
+    end
+    local phone = ring.transcriber == "phone" or ring.openai ~= true
+    local text = phone and _("Ring transcription: iPhone") or _("Ring transcription: OpenAI")
+    -- The last note came without the phone's words: OpenAI is doing it for now.
+    if phone and ring.openai == true and ring.phone_text_seen == false then
+        text = _("Ring transcription: iPhone (none sent yet, so OpenAI)")
+    end
+    return {{
+        text = text,
+        callback = function()
+            if ring.openai ~= true then
+                return notify(_("Only the iPhone's: the ring service has no OpenAI key."), 3)
+            end
+            local done, err = self.api:setRingTranscriber(phone and "openai" or "phone")
+            if not done then return notify(err) end
+            reopen()
+        end,
+    }}
 end
 
 -- Staying connected. KOReader turns Wi-Fi off before the Kobo sleeps and, unless its
@@ -2715,7 +2748,32 @@ function T3:ringSchedule()
     UIManager:scheduleIn(RING_POLL, self.ring_poll)
 end
 
+--- Whether T3 KOde is the app in front: one of its windows (a list, the thread, the box)
+--- is above every full-screen window. Another app over it (KO Beeper over the thread
+--- list, say) leaves T3 KOde alive underneath, and a note taken then would land here,
+--- held for later, instead of in the box you're looking at.
+function T3:inFront()
+    local stack = UIManager._window_stack
+    if type(stack) ~= "table" then return true end
+    local mine = {}
+    local list = self.list
+    while list do
+        mine[list.menu] = true
+        list = list.parent
+    end
+    if self.viewer then mine[self.viewer] = true end
+    if self.compose_dialog then mine[self.compose_dialog] = true end
+    for i = #stack, 1, -1 do
+        local widget = stack[i].widget
+        if mine[widget] then return true end
+        if widget and widget.covers_fullscreen then return false end
+    end
+    return false
+end
+
 function T3:ringPoll()
+    -- Not while another app is in front: the note stays unclaimed for that app.
+    if not self:inFront() then return end
     -- Saved, so notes taken already don't come back after a restart. The first time,
     -- the bridge has the last ten minutes' worth.
     local after = self.ring_after or tonumber(self.settings:readSetting("ring_after")) or 0

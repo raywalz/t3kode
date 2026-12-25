@@ -339,6 +339,11 @@ RING_URL=http://127.0.0.1:8793
 Restart the bridge; its log says "Index ring on". With T3 KOde open, the Pebble app's
 **Send test event** shows "Your Index 01 reached T3 KOde."
 
+**Settings → Ring transcription** picks whose words a note uses: **OpenAI** (it
+transcribes the recording) or **iPhone** (the Pebble app's own transcription, sent with
+each note when its **What to send** includes the transcription). The setting lives in
+index-ring, so KO Beeper shows and changes the same one.
+
 ## Updating
 
 When there's a new release, the thread list says so at the top. Tap it, then

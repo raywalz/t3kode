@@ -1072,6 +1072,28 @@ class Bridge:
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise BridgeError(503, f"the Index ring service isn't answering: {e}") from None
 
+    def ring_settings(self, transcriber: str | None = None) -> dict:
+        """The Index ring service's settings, shared by every app that uses the ring:
+        {"transcriber": "openai"|"phone", "openai": bool, "phone_text_seen": bool|None}.
+        With `transcriber`, changes whose words are used first."""
+        if not self.ring_url:
+            raise BridgeError(404, "no Index ring is set up on this bridge")
+        data = json.dumps({"transcriber": transcriber}).encode() if transcriber else None
+        req = urllib.request.Request(f"{self.ring_url}/v1/settings", data=data,
+                                     method="POST" if data else "GET",
+                                     headers={"content-type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            try:
+                message = json.loads(e.read()).get("error") or str(e)
+            except ValueError:
+                message = str(e)
+            raise BridgeError(400 if e.code == 400 else 503, message) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise BridgeError(503, f"the Index ring service isn't answering: {e}") from None
+
     settle_delay = 0.4
 
     def _settle(self, tid: str, before: tuple, tries: int = 6) -> None:

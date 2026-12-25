@@ -2985,6 +2985,64 @@ class RingTests(unittest.TestCase):
             httpd.server_close()
             b.close()
 
+    def test_ring_settings_go_to_the_ring_service(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        state = {"transcriber": "openai", "openai": True, "phone_text_seen": False}
+
+        class Ring(BaseHTTPRequestHandler):
+            def reply(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.reply(200, state)
+
+            def do_POST(self):
+                name = json.loads(self.rfile.read(int(self.headers["content-length"])))["transcriber"]
+                if name not in ("openai", "phone"):
+                    return self.reply(400, {"error": "transcriber is one of openai, phone"})
+                state["transcriber"] = name
+                self.reply(200, state)
+
+            def log_message(self, *a):
+                pass
+
+        b = Bridge(FakeT3())
+        b.refresh()
+        httpd = serve(b, "127.0.0.1", 0, "")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def call(method, path, body=None):
+            req = urllib.request.Request(base + path, method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"content-type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        ring = ThreadingHTTPServer(("127.0.0.1", 0), Ring)
+        threading.Thread(target=ring.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(call("GET", "/v1/ring/settings")[0], 404)  # off
+            b.ring_url = f"http://127.0.0.1:{ring.server_address[1]}"
+            self.assertEqual(call("GET", "/v1/ring/settings")[1]["transcriber"], "openai")
+            status, body = call("POST", "/v1/ring/settings", {"transcriber": "phone"})
+            self.assertEqual((status, body["transcriber"]), (200, "phone"))
+            self.assertEqual(call("POST", "/v1/ring/settings", {"transcriber": "siri"})[0], 400)
+            ring.shutdown()
+            ring.server_close()
+            self.assertEqual(call("GET", "/v1/ring/settings")[0], 503)  # the service is down
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            b.close()
+
     def test_config_reads_ring_url(self):
         import os
         from unittest import mock

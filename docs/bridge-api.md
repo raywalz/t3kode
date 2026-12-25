@@ -524,6 +524,15 @@ Pebble app's Send test event. Events are numbered by the time they arrived in
 milliseconds, so `after` (pass the last `last`) still holds after a restart; only the
 last ten minutes' are kept. `timeout` (seconds, default 0) waits for one.
 
+### `GET /v1/ring/settings`, `POST /v1/ring/settings`
+
+Whose words the ring's notes use: `{"transcriber": "openai"|"phone", "openai": true,
+"phone_text_seen": false}`. `openai`: the ring service has an OpenAI key.
+`phone_text_seen`: whether the last note came with the phone's own transcription (null
+before the first). POST `{"transcriber": "phone"}` to change it. The setting lives in the
+index-ring service, so every app that uses the ring shares it. Errors as for `/v1/ring`,
+and 400 for an unknown transcriber.
+
 ### `GET /v1/prs?scope=mine|all`
 
 Open pull requests in the projects' repositories, as T3's Pull requests page lists them
