@@ -61,6 +61,10 @@ break it until the bridge catches up ([notes](docs/t3-api.md)).
   read, and what you say collects as a draft for the thread on screen. Press 1 or say
   "send it" to send it, then go on to the next thread. See
   [Voice replies](#voice-replies-optional).
+- **Pebble Index 01 (optional):** hold the ring's button and talk; the note goes where
+  the call's words go: into the open text box, or a draft under the thread on screen.
+  End with "send it", or use the ring's double-click and hold, to send it. See
+  [Pebble Index 01 ring](#pebble-index-01-ring-optional).
 - **Queued messages:** while the agent works, a typed reply can wait for the turn to end
   (Queue) or go into the running turn (Steer). Queued messages show at the end of the
   thread; tap one to send it now, steer with it, or remove it. After Stop, a paused
@@ -287,8 +291,11 @@ You need:
    `127.0.0.1:8791` (`VOICE_PORT`), only under `/voice/<VOICE_WEBHOOK_SECRET>/`, so
    publish just that port, not the device API. With Tailscale:
    `tailscale funnel --bg --https=443 http://127.0.0.1:8791`, then set
-   `VOICE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net`. Any tunnel or reverse proxy
-   works too.
+   `VOICE_PUBLIC_URL=https://<machine>.<tailnet>.ts.net`. Better, set `VOICE_FUNNEL=1`
+   too (and skip that command): the bridge then turns the funnel on just before it places
+   a call and off 30 seconds after the call ends, so nothing is public between calls. Its
+   user has to be allowed to change Tailscale's settings (`sudo tailscale set
+   --operator=$USER`). Any tunnel or reverse proxy works too, left up all the time.
 4. `VOICE_WEBHOOK_SECRET`, a long random string:
    `python3 -c 'import secrets; print(secrets.token_urlsafe(24))'`. It's what keeps
    others from calling the webhooks, so keep it out of logs and screenshots.
@@ -302,6 +309,41 @@ call, and 2.5¢ for each stretch of speech recognized with the default model (as
 2026; see Twilio's voice pricing). A one-minute reply comes to roughly 10¢. Each tap of
 **Call me** places a real call. `VOICE_SPEECH_MODEL` picks the recognizer
 (default `deepgram_nova-3`) and `VOICE_LANGUAGE` its language (default `en-US`).
+
+## Pebble Index 01 ring (optional)
+
+A [Pebble Index 01](https://repebble.com/index) can stand in for the phone call: hold
+the ring's button, say a reply, let go. T3 KOde puts it where a call's words go:
+
+- with a text box open (a reply, or a new thread), into the box;
+- with a thread open, into a draft under it. The row under the thread shows
+  "Draft: 12 words" with **Send** and **Clear**; tap the draft to edit it in the reply box;
+- on the thread list, into the next thread or text box you open.
+
+To send, end the note with "**send it**" (while the agent works, it waits for the turn
+to end, like Queue), or use the ring's other gesture, **double-click and hold**, which
+sends what you say with it at once, steering the running turn (like Steer). "Scratch
+that" on its own clears the draft. Notes reach T3 KOde while it's open (it checks every
+few seconds); ones from the last ten minutes are waiting when you open it.
+
+The ring's notes come through
+**[index-ring](https://github.com/raywalz/index-ring)**, a small service on the same machine that
+takes the Pebble app's webhook (signed, from your phone over your tailnet; nothing is
+public), transcribes the recordings with OpenAI, and hands each note to the app that's
+open: T3 KOde, or another one that uses the ring, such as KO Beeper. Set it up as its
+README says, then point the bridge at its device API in `.env`:
+
+```sh
+RING_URL=http://127.0.0.1:8793
+```
+
+Restart the bridge; its log says "Index ring on". With T3 KOde open, the Pebble app's
+**Send test event** shows "Your Index 01 reached T3 KOde."
+
+**Settings → Ring transcription** picks whose words a note uses: **OpenAI** (it
+transcribes the recording) or **iPhone** (the Pebble app's own transcription, sent with
+each note when its **What to send** includes the transcription). The setting lives in
+index-ring, so KO Beeper shows and changes the same one.
 
 ## Updating
 

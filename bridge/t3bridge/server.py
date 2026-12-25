@@ -72,6 +72,9 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
         ("POST", re.compile(r"^/v1/mic$"), "mic"),
         ("GET", re.compile(r"^/v1/calls/(\w+)/wait$"), "call_wait"),
         ("POST", re.compile(r"^/v1/calls/(\w+)/cancel$"), "call_cancel"),
+        ("GET", re.compile(r"^/v1/ring$"), "ring"),
+        ("GET", re.compile(r"^/v1/ring/settings$"), "ring_settings"),
+        ("POST", re.compile(r"^/v1/ring/settings$"), "set_ring_settings"),
         ("GET", re.compile(r"^/v1/prs$"), "prs"),
         ("GET", re.compile(r"^/v1/prs/detail$"), "pr_detail"),
         ("GET", re.compile(r"^/v1/usage$"), "usage"),
@@ -327,6 +330,15 @@ def make_handler(bridge: Bridge, device_token: str, restart=None):
 
         def r_call_cancel(self, q, cid):
             return self._voice().cancel(cid)
+
+        def r_ring(self, q):
+            return bridge.ring(_int(q, "after", 0, 0), _int(q, "timeout", 0, 0, MAX_WAIT))
+
+        def r_ring_settings(self, q):
+            return bridge.ring_settings()
+
+        def r_set_ring_settings(self, q):
+            return bridge.ring_settings(str(self._body().get("transcriber") or "") or None)
 
         def r_start(self, q):
             b = self._body()

@@ -114,7 +114,8 @@ Same body as the list, plus `"changed": true|false`.
 `call`: whether `POST /v1/projects/<id>/call` works (voice replies are set up). The
 thread list (`GET /v1/threads`) has the same `call` field, and `transcribers`: which
 transcription calls can use (`["twilio"]`, or `["twilio", "openai"]`), and `transcriber`:
-the one a call gets when the device doesn't say (`openai` when it's set up).
+the one a call gets when the device doesn't say (`openai` when it's set up). The list also has
+`ring`: whether `GET /v1/ring` has dictation from a Pebble Index 01.
 
 ### `GET /v1/models?thread=<id>` or `?project=<id>`
 
@@ -502,6 +503,35 @@ Hang up a call that's still going, the same as hanging up the phone: what was sa
 kept. Returns the call as `ending` while Twilio delivers the last words (a second or two;
 keep waiting on it), which then turns `draft` (or `empty`). A call not answered yet is
 `cancelled` at once.
+
+### `GET /v1/ring?after=<n>&timeout=0`
+
+Dictation from a Pebble Index 01 ring (404 unless `RING_URL` is set; the thread list's
+`"ring": true` says it is). The bridge passes this on to the index-ring service
+(`{RING_URL}/v1/ring?app=t3&after=<n>&timeout=<s>`), which takes the Pebble app's webhook
+and gives each note to the first app that asks for it; 503 when the service doesn't
+answer. Each note becomes events like a microphone call's:
+
+```json
+{"events": [{"n": 1765400000123, "kind": "text", "text": "Looks good"}, {"n": 1765400000124, "kind": "send"}],
+ "last": 1765400000124}
+```
+
+`text`, `send` and `clear` mean what they do for the microphone. `send` follows a note
+ending in "send it", or, with `"steer": true` (send into the running turn), one made with
+the ring's double-click and hold; `clear`, a note that's just "scratch that". `test`: the
+Pebble app's Send test event. Events are numbered by the time they arrived in
+milliseconds, so `after` (pass the last `last`) still holds after a restart; only the
+last ten minutes' are kept. `timeout` (seconds, default 0) waits for one.
+
+### `GET /v1/ring/settings`, `POST /v1/ring/settings`
+
+Whose words the ring's notes use: `{"transcriber": "openai"|"phone", "openai": true,
+"phone_text_seen": false}`. `openai`: the ring service has an OpenAI key.
+`phone_text_seen`: whether the last note came with the phone's own transcription (null
+before the first). POST `{"transcriber": "phone"}` to change it. The setting lives in the
+index-ring service, so every app that uses the ring shares it. Errors as for `/v1/ring`,
+and 400 for an unknown transcriber.
 
 ### `GET /v1/prs?scope=mine|all`
 

@@ -12,7 +12,9 @@ import logging
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -228,6 +230,7 @@ class Bridge:
         self.client = client
         self.updater = updater  # update.Updater: release checks and self-updates
         self.voice = None  # voice.Voice when voice replies are on
+        self.ring_url = ""  # the Index ring service's address (Config.ring_url); "" when off
         self.token_keeper = token_keeper
         self.images = images or Images(client)
         self.poll_fast = poll_fast
@@ -545,7 +548,8 @@ class Bridge:
         body = {"v": self.list_v, "projects": out, "call": self.voice is not None,
                 # Which transcription the calls can use: twilio, and openai if it's set up.
                 "transcribers": self.voice.transcribers if self.voice else [],
-                "transcriber": self.voice.transcriber if self.voice else None}  # the default
+                "transcriber": self.voice.transcriber if self.voice else None,  # the default
+                "ring": bool(self.ring_url)}  # GET /v1/ring has dictation from an Index 01
         notice = self.token_keeper.notice() if self.token_keeper else None
         if notice:
             body["notice"] = notice
@@ -1053,6 +1057,42 @@ class Bridge:
             return self.thread_view(short, progress=progress, expand=expand)
 
         return self._once(client_msg_id, act)
+
+    def ring(self, after: int, timeout: float) -> dict:
+        """Dictation from a Pebble Index 01 ring, from the Index ring service (index-ring),
+        which takes the Pebble app's webhook for every app that uses the ring: the notes
+        T3 KOde has claimed (app=t3), as {"events": [...], "last": n}."""
+        if not self.ring_url:
+            raise BridgeError(404, "no Index ring is set up on this bridge")
+        url = f"{self.ring_url}/v1/ring?" + urllib.parse.urlencode(
+            {"app": "t3", "after": after, "timeout": int(timeout)})
+        try:
+            with urllib.request.urlopen(url, timeout=timeout + 10) as resp:
+                return json.loads(resp.read())
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise BridgeError(503, f"the Index ring service isn't answering: {e}") from None
+
+    def ring_settings(self, transcriber: str | None = None) -> dict:
+        """The Index ring service's settings, shared by every app that uses the ring:
+        {"transcriber": "openai"|"phone", "openai": bool, "phone_text_seen": bool|None}.
+        With `transcriber`, changes whose words are used first."""
+        if not self.ring_url:
+            raise BridgeError(404, "no Index ring is set up on this bridge")
+        data = json.dumps({"transcriber": transcriber}).encode() if transcriber else None
+        req = urllib.request.Request(f"{self.ring_url}/v1/settings", data=data,
+                                     method="POST" if data else "GET",
+                                     headers={"content-type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            try:
+                message = json.loads(e.read()).get("error") or str(e)
+            except ValueError:
+                message = str(e)
+            raise BridgeError(400 if e.code == 400 else 503, message) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise BridgeError(503, f"the Index ring service isn't answering: {e}") from None
 
     settle_delay = 0.4
 

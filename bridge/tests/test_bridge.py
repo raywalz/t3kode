@@ -2262,6 +2262,32 @@ class VoiceTests(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_funnel_opens_for_a_call_and_closes_after(self):
+        from t3bridge.voice import Funnel
+        ran = []
+        self.v.funnel = Funnel(443, 8791, run=ran.append, linger=0.05)
+        c = self.v.start(self.s1)
+        self.assertEqual(ran, [["tailscale", "funnel", "--bg", "--https=443", "http://127.0.0.1:8791"]])
+        c2 = self.v.start(self.s1)  # already open
+        self.assertEqual(len(ran), 1)
+        self.v.cancel(c["id"])  # cancelled while ringing: one call still needs it
+        time.sleep(0.15)
+        self.assertEqual(len(ran), 1)
+        self.v.cancel(c2["id"])
+        time.sleep(0.15)
+        self.assertEqual(ran[-1], ["tailscale", "funnel", "--https=443", "off"])
+
+    def test_no_call_when_the_funnel_wont_open(self):
+        from t3bridge.voice import Funnel
+
+        def fail(cmd):
+            raise OSError("no tailscale")
+        self.v.funnel = Funnel(443, 8791, run=fail)
+        with self.assertRaises(BridgeError) as e:
+            self.v.start(self.s1)
+        self.assertEqual(e.exception.status, 502)
+        self.assertEqual(self.tw.placed, [])
+
     def test_config_needs_all_voice_values(self):
         import os
         from unittest import mock
@@ -2905,6 +2931,124 @@ class UpdateHttpTests(HttpTests):
         self.assertEqual(self.req("/v1/plugin", token="wrong")[0], 401)
         self.assertEqual(self.req("/v1/update", {"action": "update"})[0], 409)  # no restart, no release
         self.assertEqual(self.req("/v1/update", {"action": "nope"})[0], 400)
+
+
+class RingTests(unittest.TestCase):
+    """Dictation from a Pebble Index 01 ring comes from the Index ring service (index-ring):
+    the bridge passes GET /v1/ring on to it as app t3."""
+
+    def test_ring_passes_on_the_ring_services_notes_as_t3(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        asked = []
+
+        class Ring(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                data = json.dumps({"events": [{"n": 5, "kind": "text", "text": "hi"},
+                                              {"n": 6, "kind": "send", "steer": True}], "last": 6}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        b = Bridge(FakeT3())
+        b.refresh()
+        httpd = serve(b, "127.0.0.1", 0, "")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def get(path):
+            try:
+                with urllib.request.urlopen(base + path, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        ring = ThreadingHTTPServer(("127.0.0.1", 0), Ring)
+        threading.Thread(target=ring.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(get("/v1/ring")[0], 404)  # off
+            self.assertFalse(b.thread_list()["ring"])
+            b.ring_url = f"http://127.0.0.1:{ring.server_address[1]}"
+            self.assertTrue(b.thread_list()["ring"])
+            status, body = get("/v1/ring?after=3&timeout=0")
+            self.assertEqual((status, body["last"], body["events"][1]), (200, 6, {"n": 6, "kind": "send", "steer": True}))
+            self.assertEqual(asked, ["/v1/ring?app=t3&after=3&timeout=0"])
+            ring.shutdown()
+            ring.server_close()
+            self.assertEqual(get("/v1/ring")[0], 503)  # the service is down
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            b.close()
+
+    def test_ring_settings_go_to_the_ring_service(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        state = {"transcriber": "openai", "openai": True, "phone_text_seen": False}
+
+        class Ring(BaseHTTPRequestHandler):
+            def reply(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.reply(200, state)
+
+            def do_POST(self):
+                name = json.loads(self.rfile.read(int(self.headers["content-length"])))["transcriber"]
+                if name not in ("openai", "phone"):
+                    return self.reply(400, {"error": "transcriber is one of openai, phone"})
+                state["transcriber"] = name
+                self.reply(200, state)
+
+            def log_message(self, *a):
+                pass
+
+        b = Bridge(FakeT3())
+        b.refresh()
+        httpd = serve(b, "127.0.0.1", 0, "")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def call(method, path, body=None):
+            req = urllib.request.Request(base + path, method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"content-type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        ring = ThreadingHTTPServer(("127.0.0.1", 0), Ring)
+        threading.Thread(target=ring.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(call("GET", "/v1/ring/settings")[0], 404)  # off
+            b.ring_url = f"http://127.0.0.1:{ring.server_address[1]}"
+            self.assertEqual(call("GET", "/v1/ring/settings")[1]["transcriber"], "openai")
+            status, body = call("POST", "/v1/ring/settings", {"transcriber": "phone"})
+            self.assertEqual((status, body["transcriber"]), (200, "phone"))
+            self.assertEqual(call("POST", "/v1/ring/settings", {"transcriber": "siri"})[0], 400)
+            ring.shutdown()
+            ring.server_close()
+            self.assertEqual(call("GET", "/v1/ring/settings")[0], 503)  # the service is down
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            b.close()
+
+    def test_config_reads_ring_url(self):
+        import os
+        from unittest import mock
+        from t3bridge.config import Config
+        with mock.patch.dict(os.environ, {"T3_TOKEN": "x", "RING_URL": "http://127.0.0.1:8793/"}, clear=True):
+            self.assertEqual(Config.from_env().ring_url, "http://127.0.0.1:8793")
 
 
 if __name__ == "__main__":

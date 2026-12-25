@@ -67,6 +67,11 @@ class Config:
     voice_openai_api_key: str = ""
     voice_openai_model: str = "gpt-live-transcribe"
     voice_transcriber: str = ""  # the default: openai when its key is set; a device can pick per call
+    # Turn VOICE_PUBLIC_URL's Tailscale Funnel on only while a call is on (Funnel only).
+    voice_funnel: bool = False
+    # The Index ring service (index-ring) on this machine, whose GET /v1/ring has
+    # dictation from a Pebble Index 01 ring. Off when empty.
+    ring_url: str = ""
 
     @property
     def voice_enabled(self) -> bool:
@@ -94,6 +99,8 @@ class Config:
             voice_openai_api_key=env.get("VOICE_OPENAI_API_KEY", "").strip(),
             voice_openai_model=env.get("VOICE_OPENAI_MODEL", "") or "gpt-live-transcribe",
             voice_transcriber=env.get("VOICE_TRANSCRIBER", "").strip().lower(),
+            voice_funnel=env.get("VOICE_FUNNEL", "").strip().lower() in ("1", "true", "on", "yes"),
+            ring_url=env.get("RING_URL", "").strip().rstrip("/"),
             **{field: env.get(name, "").strip() for name, field in VOICE_REQUIRED.items()},
         )
         if not cfg.device_token and not cfg.listens_on_loopback_only:

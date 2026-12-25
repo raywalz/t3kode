@@ -58,21 +58,29 @@ def main() -> None:
                     token_keeper=keeper, updater=updater)
     hooks = None
     if cfg.voice_enabled:
-        from .voice import Twilio, Voice, serve_webhooks
+        from .voice import Funnel, Twilio, Voice
+        funnel = None
+        if cfg.voice_funnel:
+            from urllib.parse import urlsplit
+            funnel = Funnel(urlsplit(cfg.voice_public_url).port or 443, cfg.voice_port)
+            funnel.close_now()  # closed until a call needs it
         bridge.voice = Voice(bridge, Twilio(cfg.twilio_account_sid, cfg.twilio_api_key, cfg.twilio_api_secret),
                              my_number=cfg.voice_my_number, from_number=cfg.twilio_number,
                              public_url=cfg.voice_public_url, secret=cfg.voice_webhook_secret,
                              speech_model=cfg.voice_speech_model, language=cfg.voice_language,
                              openai_key=cfg.voice_openai_api_key, openai_model=cfg.voice_openai_model,
-                             transcriber=cfg.voice_transcriber)
+                             transcriber=cfg.voice_transcriber, funnel=funnel)
+    bridge.ring_url = cfg.ring_url
+    if bridge.voice:
+        from .voice import serve_webhooks
         # Loopback only: Twilio reaches it through a tunnel or reverse proxy on VOICE_PUBLIC_URL.
         hooks = serve_webhooks(bridge.voice, "127.0.0.1", cfg.voice_port)
         threading.Thread(target=hooks.serve_forever, daemon=True, name="voice-hooks").start()
     bridge.start()
     httpd = serve(bridge, cfg.host, cfg.port, cfg.device_token, restart=lambda: _restart(bridge))
-    logging.info("listening on http://%s:%d (voice replies %s)", cfg.host, cfg.port,
-                 f"on ({'/'.join(bridge.voice.transcribers)}), webhooks on 127.0.0.1:{cfg.voice_port}"
-                 if hooks else "off")
+    logging.info("listening on http://%s:%d (voice replies %s, Index ring %s)", cfg.host, cfg.port,
+                 f"on ({'/'.join(bridge.voice.transcribers)})" if bridge.voice else "off",
+                 f"on ({cfg.ring_url})" if cfg.ring_url else "off")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -80,6 +88,8 @@ def main() -> None:
     finally:
         bridge.close()
         httpd.server_close()
+        if bridge.voice and bridge.voice.funnel:
+            bridge.voice.funnel.close_now()
         if hooks:
             hooks.server_close()
 

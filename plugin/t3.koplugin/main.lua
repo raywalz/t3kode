@@ -262,6 +262,8 @@ function T3:showSettings()
             end,
         }})
     end
+    local ring_row = self:ringTranscriptionRow(reopen)
+    if ring_row then table.insert(rows, #rows, ring_row) end
     dialog = ButtonDialog:new{
         title = _("T3 KOde settings"),
         buttons = rows,
@@ -301,6 +303,37 @@ end
 
 local function notify(text, timeout)
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout or 4 })
+end
+
+--- The settings row for the ring's transcription (shared with KO Beeper, through the ring
+--- service): OpenAI, or the iPhone's own, which the Pebble app sends with each note when
+--- its "What to send" includes the transcription. Nil without a ring.
+function T3:ringTranscriptionRow(reopen)
+    if not self.ring_on then return nil end
+    local ok, ring = self.api:ringSettings()
+    if not ok then
+        return {{
+            text = _("Ring transcription: couldn't ask (tap to retry)"),
+            callback = reopen,
+        }}
+    end
+    local phone = ring.transcriber == "phone" or ring.openai ~= true
+    local text = phone and _("Ring transcription: iPhone") or _("Ring transcription: OpenAI")
+    -- The last note came without the phone's words: OpenAI is doing it for now.
+    if phone and ring.openai == true and ring.phone_text_seen == false then
+        text = _("Ring transcription: iPhone (none sent yet, so OpenAI)")
+    end
+    return {{
+        text = text,
+        callback = function()
+            if ring.openai ~= true then
+                return notify(_("Only the iPhone's: the ring service has no OpenAI key."), 3)
+            end
+            local done, err = self.api:setRingTranscriber(phone and "openai" or "phone")
+            if not done then return notify(err) end
+            reopen()
+        end,
+    }}
 end
 
 -- Staying connected. KOReader turns Wi-Fi off before the Kobo sleeps and, unless its
@@ -432,6 +465,8 @@ function T3:listItems(body, project_filter)
     self.voice_on = body.call == true -- the bridge can take a new thread's first message by phone
     self.transcribers = type(body.transcribers) == "table" and body.transcribers or {}
     self.default_transcriber = str(body.transcriber)
+    self.ring_on = body.ring == true -- dictation from a Pebble Index 01 ring (GET /v1/ring)
+    if self.ring_on then self:ringSchedule() end
     local items = {}
     for _i, p in ipairs(body.projects or {}) do
         local header = str(p.title) or _("No project")
@@ -1448,14 +1483,16 @@ function T3:threadButtons(view)
             { text = callLabel(call.state), id = "call_status", callback = function() end }, -- a label
             { text = _("Hang up"), callback = function() call.hang_up() end },
         })
-    elseif self.mic then
+    elseif self.mic or self:dictated().drafts[view.id] then
         -- Always the same three buttons, so new words only relabel the first: the
-        -- thread isn't redrawn and the page you're reading stays put.
+        -- thread isn't redrawn and the page you're reading stays put. Without a call
+        -- (words from the ring), the row is there while there's a draft, with Clear.
         table.insert(rows, 1, {
             { text = self:micLabel(view.id), id = "mic_status",
               callback = function() self:micEdit(view) end },
             { text = _("Send"), callback = function() self:micSend() end },
-            { text = _("Hang up"), callback = function() self:micHangUp() end },
+            self.mic and { text = _("Hang up"), callback = function() self:micHangUp() end }
+                or { text = _("Clear"), callback = function() self:micClear() end },
         })
     end
     return rows
@@ -2217,10 +2254,14 @@ end
 
 --- `initial`: text to start the box with (a spoken reply from Call me).
 function T3:typeReply(view, initial)
-    -- What the microphone collected under this thread goes in first.
-    if self.mic and self.mic.drafts[view.id] then
-        initial = joinWords(self.mic.drafts[view.id], initial)
-        self.mic.drafts[view.id] = nil
+    -- What the microphone or the ring collected under this thread goes in first.
+    local said = self:dictated()
+    if said.drafts[view.id] then
+        initial = joinWords(said.drafts[view.id], initial)
+        said.drafts[view.id] = nil
+        -- Without a call, the row under the thread was there for that draft: drop it
+        -- once the box closes.
+        if not self.mic then self.mic_row_stale = true end
     end
     local typed = str(view.typed) or "message"
     local p = type(view.pending) == "table" and view.pending or nil
@@ -2305,9 +2346,8 @@ function T3:typeReply(view, initial)
             end
             -- With the microphone on, this box is the thread's draft: closing it without
             -- sending (Back) puts what's in it back, edits included, to keep adding to.
-            local mic = self.mic
-            if not mic then return end
-            mic.drafts[view.id] = (not sent and text:match("%S")) and text or nil
+            if not self.mic then return end
+            self:dictated().drafts[view.id] = (not sent and text:match("%S")) and text or nil
             self:micShowStatus()
         end,
     }
@@ -2487,7 +2527,7 @@ function T3:micLabel(id)
     local status = str(mic and mic.status)
     if status == "ringing" then return _("Ringing your phone…") end
     if status == "ending" then return _("Hanging up…") end
-    local draft = mic and id and mic.drafts[id]
+    local draft = id and self:dictated().drafts[id]
     if draft then
         -- A third of the row is too narrow for the words themselves; tap to read them.
         local _text, words = draft:gsub("%S+", "")
@@ -2496,10 +2536,20 @@ function T3:micLabel(id)
     return _("Listening")
 end
 
---- Show the microphone's status on the thread's row, without redrawing the thread.
+--- What the microphone and the ring heard, kept apart from any one call: `drafts`, by
+--- thread, and `pending`, heard with no thread or box open.
+function T3:dictated()
+    self.dictation = self.dictation or { drafts = {} }
+    return self.dictation
+end
+
+--- Show the microphone's status on the thread's row, without redrawing the thread
+--- (unless the row comes or goes: without a call, it's there while there's a draft).
 function T3:micShowStatus()
     local button = self.viewer and self.viewer.button_table
         and self.viewer.button_table:getButtonById("mic_status")
+    local want = self.mic ~= nil or (self.viewer and self.view and self:dictated().drafts[self.view.id]) ~= nil
+    if (button ~= nil) ~= want then return self:micRedrawThread() end
     if button then
         button:setText(self:micLabel(self.view and self.view.id), button.width)
         UIManager:setDirty(self.viewer, "ui")
@@ -2530,7 +2580,7 @@ function T3:startMic()
         notify(call)
         return false
     end
-    self.mic = { id = call.id, v = call.v, after = 0, status = str(call.status), drafts = {} }
+    self.mic = { id = call.id, v = call.v, after = 0, status = str(call.status) }
     self:micRedrawThread()
     notify(_("Calling you. Once you answer, talk while you read: it collects under the thread. Press 1 or say \"send it\" to send."), 4)
     self:micSchedule()
@@ -2593,39 +2643,40 @@ function T3:micText(text)
         dialog:addTextToInput((current:match("%S$") and " " or "") .. text)
         return
     end
-    local mic = self.mic
+    local said = self:dictated()
     local view = self.viewer and self.view
     if view then
-        mic.drafts[view.id] = joinWords(joinWords(mic.pending, mic.drafts[view.id]), text)
-        mic.pending = nil
+        said.drafts[view.id] = joinWords(joinWords(said.pending, said.drafts[view.id]), text)
+        said.pending = nil
         self:micShowStatus()
     else
-        mic.pending = joinWords(mic.pending, text)
-        notify(T(_("Heard: “%1”. It goes to the next thread or text box you open."), mic.pending), 3)
+        said.pending = joinWords(said.pending, text)
+        notify(T(_("Heard: “%1”. It goes to the next thread or text box you open."), said.pending), 3)
     end
 end
 
 --- 1 on the phone, "send it", or the row's Send: send the open box, or else the draft
---- of the thread on screen.
-function T3:micSend()
-    if self.compose_send then return self.compose_send() end
-    local mic = self.mic
+--- of the thread on screen. `steer` (the ring's double-click and hold): while the agent
+--- works, into the running turn rather than queued for after it.
+function T3:micSend(steer)
+    if self.compose_send then return self.compose_send(steer) end
+    local said = self:dictated()
     local view = self.viewer and self.view
-    local text = view and joinWords(mic.pending, mic.drafts[view.id])
+    local text = view and joinWords(said.pending, said.drafts[view.id])
     if not (text and text:match("%S")) then
         return notify(_("Nothing to send yet."), 2)
     end
-    mic.drafts[view.id], mic.pending = nil, nil
+    said.drafts[view.id], said.pending = nil, nil
     -- As the reply box would: queued for after the turn while the agent works.
     local working = str(view.typed) ~= "answer" and str(view.state) == "working"
     local ok, result = withBusy(_("Sending…"), function()
         return self.api:reply(view.id, nil, text, self:showProgress(), self:expandList(view.id), nil,
-            working and "queue" or nil)
+            working and (steer and "steer" or "queue") or nil)
     end)
     if ok then
         self:showThread(result, { update = true, page = math.huge })
     else
-        mic.drafts[view.id] = text -- keep it to try again
+        said.drafts[view.id] = text -- keep it to try again
         self:micShowStatus()
         notify(result)
     end
@@ -2637,10 +2688,10 @@ function T3:micClear()
     if dialog then
         dialog:setInputText("")
     elseif self.view then
-        self.mic.drafts[self.view.id] = nil
+        self:dictated().drafts[self.view.id] = nil
         self:micShowStatus()
     end
-    self.mic.pending = nil
+    self:dictated().pending = nil
 end
 
 function T3:micHangUp()
@@ -2660,16 +2711,95 @@ function T3:micEnded(message)
     local mic = self.mic
     self.mic = nil
     local view = self.viewer and self.view
+    local said = self:dictated()
     -- The draft of the thread on screen opens in the reply box, to check and send.
-    local draft = mic and view and joinWords(mic.pending, mic.drafts[view.id])
-    if draft then mic.drafts[view.id], mic.pending = nil, nil end
+    local draft = mic and view and joinWords(said.pending, said.drafts[view.id])
+    if draft then said.drafts[view.id], said.pending = nil, nil end
     local others = {}
-    for _id, d in pairs(mic and mic.drafts or {}) do table.insert(others, d) end
-    if mic and mic.pending then table.insert(others, mic.pending) end
+    if not self.ring_on then
+        -- With the ring on, other threads' drafts stay under them; otherwise say what's lost.
+        for _id, d in pairs(said.drafts) do table.insert(others, d) end
+        if said.pending then table.insert(others, said.pending) end
+        self.dictation = nil
+    end
     if #others > 0 then message = message .. "\n" .. T(_("Not used: “%1”"), table.concat(others, " / ")) end
     notify(message, #others > 0 and 10 or 3)
     self:micRedrawThread()
     if draft and not self.typing then self:typeReply(view, draft) end
+end
+
+-- ---------------------------------------------------------------------------
+-- a Pebble Index 01 ring: its notes come in as the microphone's words do
+
+local RING_POLL = 3 -- seconds between checks for notes, while T3 KOde is open
+
+function T3:ringSchedule()
+    if self.ring_poll then return end
+    self.ring_poll = function()
+        self.ring_poll = nil
+        -- Only while T3 KOde is open; opening the list again starts it again.
+        if not self.ring_on or not (self.list or self.viewer) then return end
+        if NetworkMgr:isConnected() then
+            local ok, err = pcall(function() self:ringPoll() end)
+            if not ok then logger.warn("t3: ring poll failed", err) end
+        end
+        self:ringSchedule()
+    end
+    UIManager:scheduleIn(RING_POLL, self.ring_poll)
+end
+
+--- Whether T3 KOde is the app in front: one of its windows (a list, the thread, the box)
+--- is above every full-screen window. Another app over it (KO Beeper over the thread
+--- list, say) leaves T3 KOde alive underneath, and a note taken then would land here,
+--- held for later, instead of in the box you're looking at.
+function T3:inFront()
+    local stack = UIManager._window_stack
+    if type(stack) ~= "table" then return true end
+    local mine = {}
+    local list = self.list
+    while list do
+        mine[list.menu] = true
+        list = list.parent
+    end
+    if self.viewer then mine[self.viewer] = true end
+    if self.compose_dialog then mine[self.compose_dialog] = true end
+    for i = #stack, 1, -1 do
+        local widget = stack[i].widget
+        if mine[widget] then return true end
+        if widget and widget.covers_fullscreen then return false end
+    end
+    return false
+end
+
+function T3:ringPoll()
+    -- Not while another app is in front: the note stays unclaimed for that app.
+    if not self:inFront() then return end
+    -- Saved, so notes taken already don't come back after a restart. The first time,
+    -- the bridge has the last ten minutes' worth.
+    local after = self.ring_after or tonumber(self.settings:readSetting("ring_after")) or 0
+    self.ring_after = after
+    local ok, body, code = self.api:ring(after)
+    if not ok then
+        if code == 404 then self.ring_on = false end -- the bridge's ring was turned off
+        return
+    end
+    local last = tonumber(body.last) or after
+    if last ~= after then
+        self.ring_after = last
+        self.settings:saveSetting("ring_after", last)
+        self.settings:flush()
+    end
+    for _i, e in ipairs(type(body.events) == "table" and body.events or {}) do
+        if e.kind == "text" and str(e.text) then
+            self:micText(e.text)
+        elseif e.kind == "send" then
+            self:micSend(e.steer == true)
+        elseif e.kind == "clear" then
+            self:micClear()
+        elseif e.kind == "test" then
+            notify(_("Your Index 01 reached T3 KOde."), 3)
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -2889,9 +3019,10 @@ function T3:compose(o)
     })
     -- Words the microphone heard while no box was open go in first.
     local input = o.input or ""
-    if self.mic and self.mic.pending then
-        input = (input:match("%S") and input:gsub("%s+$", "") .. " " or "") .. self.mic.pending
-        self.mic.pending = nil
+    local said = self:dictated()
+    if said.pending then
+        input = (input:match("%S") and input:gsub("%s+$", "") .. " " or "") .. said.pending
+        said.pending = nil
     end
     dialog = InputDialog:new{
         title = o.title,
@@ -2917,11 +3048,13 @@ function T3:compose(o)
     end
     self.compose_dialog = dialog
     -- What the box's main button does, for the microphone's "send" (1 or "send it").
-    self.compose_send = function()
+    -- `steer`: the box's Steer button instead, when it has one (the ring's double-click).
+    self.compose_send = function(steer)
         local text = dialog:getInputText()
         if not text:match("%S") and not o.allow_empty then return end
         dialog._t3_sent = true
         UIManager:close(dialog)
+        if steer and o.alt then return o.alt.on_send(text) end
         o.on_send(text)
     end
     self.typing = true
@@ -3099,6 +3232,8 @@ end
 function T3:onCloseWidget()
     self:stopThreadPoll()
     if self.list_poll then UIManager:unschedule(self.list_poll) end
+    if self.ring_poll then UIManager:unschedule(self.ring_poll) end
+    self.ring_poll = nil
 end
 
 return T3
